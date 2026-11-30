@@ -1,0 +1,13 @@
+2026-11-27 16:11:50,994 	 inspect_sb_benchmark.py 	 INFO 	 Benchmark Directory: experiments/empirical/d3072/cifar10-K3000-isotropic/matched_ou_g3
+2026-11-27 16:11:50,995 	 inspect_sb_benchmark.py 	 INFO 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 3000, 'cov_type': 'isotropic', 'var': 0.0005, 'radius': 2.0, 'prior_std': None, 'bridge_seed': 99, 'centroid_mode': 'medoid', 'attenuation_correction': False, 'base_dataset': {'type': 'cifar10', 'train_samples': 20000, 'test_samples': 2000}}
+2026-11-27 16:19:29,039 	 inspect_sb_benchmark.py 	 INFO 	 === Inspecting SB-empirical-K3000-d3072 (ref=matched_ou, K=3000, d=3072, cov=isotropic) ===
+2026-11-27 16:19:29,343 	 inspect_sb_benchmark.py 	 INFO 	   train.x    | n= 50000 | E[|x|^2]/d= 0.2560 | min= -2.97 | max=  2.81 | mean[:4]=[0.025 0.018 0.028 0.032]
+2026-11-27 16:19:29,655 	 inspect_sb_benchmark.py 	 INFO 	   train.y    | n= 50000 | E[|x|^2]/d= 0.1380 | min= -1.10 | max=  1.11 | mean[:4]=[0.019 0.017 0.023 0.024]
+2026-11-27 16:19:29,667 	 inspect_sb_benchmark.py 	 INFO 	   test.x     | n=  2000 | E[|x|^2]/d= 0.2561 | min= -2.69 | max=  2.52 | mean[:4]=[0.014 0.011 0.051 0.01 ]
+2026-11-27 16:19:29,678 	 inspect_sb_benchmark.py 	 INFO 	   test.y     | n=  2000 | E[|x|^2]/d= 0.1393 | min= -1.08 | max=  1.09 | mean[:4]=[0.035 0.031 0.035 0.034]
+2026-11-27 16:19:35,503 	 inspect_sb_benchmark.py 	 INFO 	   PCA Spectrum (top-2=43.9%, top-8=69.5%): [29.6, 14.3,  8.5,  5.7,  3.7,  3. ,  2.7,  1.9,  1.7,  1.2]%
+2026-11-27 16:19:35,776 	 inspect_sb_benchmark.py 	 INFO 	   Posterior K_eff(x): mean=281.52 | median=288.67 | [p10, p90]=[180.18, 369.49] (K=3000 -> nonlinear multi-mode stochastic branching)
+2026-11-27 16:19:35,776 	 inspect_sb_benchmark.py 	 INFO 	   All assertions passed.
+2026-11-27 16:19:36,636 	 inspect_sb_benchmark.py 	 INFO 	 Saved config snapshot -> experiments/empirical/d3072/cifar10-K3000-isotropic/matched_ou_g3/inspect_config.log
+2026-11-27 16:19:36,636 	 inspect_sb_benchmark.py 	 INFO 	 Saved inspection log  -> experiments/empirical/d3072/cifar10-K3000-isotropic/matched_ou_g3/inspect.log
+2026-11-27 16:19:36,636 	 inspect_sb_benchmark.py 	 INFO 	 Saved diagnostic plot -> experiments/empirical/d3072/cifar10-K3000-isotropic/matched_ou_g3/inspect.png

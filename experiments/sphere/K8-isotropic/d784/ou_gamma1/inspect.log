@@ -1,0 +1,16 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/sphere/K8-isotropic/d784/ou_gamma1
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'synthetic', 'geometry': 'sphere', 'n_components': 8, 'cov_type': 'isotropic', 'var': 0.1, 'radius': 100.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'moons', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-synthetic-K8-d784 (ref=ou, K=8, d=784, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 0.9999 | min= -5.75 | max=  5.51 | mean[:4]=[ 3.234e-03 -1.361e-05  2.139e-03 -1.806e-03]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d=10.3511 | min=-12.25 | max= 12.70 | mean[:4]=[ 0.932 -0.308  0.536 -1.859]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0005 | min= -5.04 | max=  5.02 | mean[:4]=[ 0.03  -0.002 -0.003 -0.015]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d=10.3498 | min=-12.12 | max= 12.55 | mean[:4]=[ 0.93  -0.266  0.55  -1.866]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=32.5%, top-8=99.0%): [1.7e+01, 1.6e+01, 1.4e+01, 1.4e+01, 1.3e+01, 1.3e+01, 1.2e+01, 1.8e-03,
+ 1.8e-03, 1.8e-03]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=1.08 | median=1.00 | [p10, p90]=[1.00, 1.22]
+      (K=8 -> near-deterministic OT limit)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.2288% (Wishart ceiling: <19.14%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/sphere/K8-isotropic/d784/ou_gamma1/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/sphere/K8-isotropic/d784/ou_gamma1/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/sphere/K8-isotropic/d784/ou_gamma1/inspect.png

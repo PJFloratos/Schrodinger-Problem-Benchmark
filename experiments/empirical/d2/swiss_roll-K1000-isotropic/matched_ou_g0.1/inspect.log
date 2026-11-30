@@ -1,0 +1,14 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/empirical/d2/swiss_roll-K1000-isotropic/matched_ou_g0.1
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 1000, 'cov_type': 'isotropic', 'var': 0.005, 'radius': 2.0, 'prior_std': None, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': False, 'base_dataset': {'type': 'swiss_roll', 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-empirical-K1000-d2 (ref=matched_ou, K=1000, d=2, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d=48.1887 | min=-27.67 | max= 33.03 | mean[:4]=[1.949 0.12 ]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d=70.0138 | min=-12.23 | max= 15.60 | mean[:4]=[1.685 0.632]
+inspect_sb_benchmark.py 	   test.x     | n=  2000 | E[|x|^2]/d=48.0317 | min=-22.30 | max= 28.54 | mean[:4]=[2.24  0.367]
+inspect_sb_benchmark.py 	   test.y     | n=  2000 | E[|x|^2]/d=70.3295 | min=-12.06 | max= 15.54 | mean[:4]=[1.929 0.715]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=100.0%): [59.8, 40.2]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=174.54 | median=133.92 | [p10, p90]=[65.00, 317.42] (K=1000 -> nonlinear multi-mode stochastic branching)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.0571% (Wishart ceiling: <1.59%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/empirical/d2/swiss_roll-K1000-isotropic/matched_ou_g0.1/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/empirical/d2/swiss_roll-K1000-isotropic/matched_ou_g0.1/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/empirical/d2/swiss_roll-K1000-isotropic/matched_ou_g0.1/inspect.png

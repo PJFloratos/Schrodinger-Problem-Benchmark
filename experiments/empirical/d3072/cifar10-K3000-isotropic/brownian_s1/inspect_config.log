@@ -1,0 +1,10 @@
+reference: brownian_s1
+mode: empirical
+type: cifar10
+geometry: null
+n_components: 3000
+cov_type: isotropic
+var: 0.0005
+radius: null
+prior_std: null
+bridge_seed: 99

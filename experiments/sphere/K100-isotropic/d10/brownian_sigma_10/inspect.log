@@ -1,0 +1,15 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/sphere/K100-isotropic/d10/brownian_sigma_10
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'synthetic', 'geometry': 'sphere', 'n_components': 100, 'cov_type': 'isotropic', 'var': 0.1, 'radius': 11.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'moons', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-synthetic-K100-d10 (ref=brownian, K=100, d=10, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 0.9993 | min= -4.32 | max=  4.58 | mean[:4]=[ 0.003  0.     0.003 -0.008]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d=12.1785 | min= -9.95 | max= 10.77 | mean[:4]=[ 0.362 -0.08   0.436  0.077]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0008 | min= -4.18 | max=  4.31 | mean[:4]=[ 0.042  0.001 -0.001  0.024]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d=12.1766 | min= -9.69 | max= 10.31 | mean[:4]=[ 0.304 -0.047  0.374  0.09 ]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=28.4%, top-8=87.2%): [14.5, 13.8, 12.3, 11. , 10. ,  9.8,  8.3,  7.5,  7.2,  5.6]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=99.41 | median=99.45 | [p10, p90]=[99.06, 99.71]
+      (K=100 -> weak conditioning (near-independent coupling))
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.6332% (Wishart ceiling: <1.95%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/sphere/K100-isotropic/d10/brownian_sigma_10/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/sphere/K100-isotropic/d10/brownian_sigma_10/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/sphere/K100-isotropic/d10/brownian_sigma_10/inspect.png

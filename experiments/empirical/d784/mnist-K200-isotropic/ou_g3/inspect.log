@@ -1,0 +1,14 @@
+2026-11-27 16:45:41,217 	 inspect_sb_benchmark.py 	 INFO 	 Benchmark Directory: experiments/empirical/d784/mnist-K200-isotropic/ou_g3
+2026-11-27 16:45:41,217 	 inspect_sb_benchmark.py 	 INFO 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 200, 'cov_type': 'isotropic', 'var': 0.0005, 'radius': 2.0, 'prior_std': None, 'bridge_seed': 99, 'centroid_mode': 'medoid', 'attenuation_correction': False, 'base_dataset': {'type': 'mnist', 'train_samples': 20000, 'test_samples': 2000}}
+2026-11-27 16:45:48,145 	 inspect_sb_benchmark.py 	 INFO 	 === Inspecting SB-empirical-K200-d784 (ref=ou, K=200, d=784, cov=isotropic) ===
+2026-11-27 16:45:48,230 	 inspect_sb_benchmark.py 	 INFO 	   train.x    | n= 50000 | E[|x|^2]/d= 0.9999 | min= -5.75 | max=  5.51 | mean[:4]=[ 3.234e-03 -1.361e-05  2.139e-03 -1.806e-03]
+2026-11-27 16:45:48,313 	 inspect_sb_benchmark.py 	 INFO 	   train.y    | n= 50000 | E[|x|^2]/d= 0.1060 | min= -0.12 | max=  1.11 | mean[:4]=[ 2.593e-06 -1.870e-05  2.042e-04 -1.951e-05]
+2026-11-27 16:45:48,317 	 inspect_sb_benchmark.py 	 INFO 	   test.x     | n=  2000 | E[|x|^2]/d= 1.0011 | min= -4.85 | max=  4.88 | mean[:4]=[ 0.033  0.003 -0.006 -0.025]
+2026-11-27 16:45:48,321 	 inspect_sb_benchmark.py 	 INFO 	   test.y     | n=  2000 | E[|x|^2]/d= 0.1073 | min= -0.11 | max=  1.10 | mean[:4]=[-6.680e-04 -7.660e-05  3.624e-05  1.549e-04]
+2026-11-27 16:45:48,599 	 inspect_sb_benchmark.py 	 INFO 	   PCA Spectrum (top-2=19.7%, top-8=50.4%): [11.1,  8.7,  7.4,  6.1,  5.6,  4.8,  3.4,  3.3,  2.8,  2.7]%
+2026-11-27 16:45:48,608 	 inspect_sb_benchmark.py 	 INFO 	   Posterior K_eff(x): mean=177.68 | median=178.38 | [p10, p90]=[171.26, 183.17] (K=200 -> weak conditioning (near-independent coupling))
+2026-11-27 16:45:56,318 	 inspect_sb_benchmark.py 	 INFO 	   Oracle Self-Check cBW_2^2-UVP: 1.7995% (Wishart ceiling: <19.14%)
+2026-11-27 16:45:56,318 	 inspect_sb_benchmark.py 	 INFO 	   All assertions passed.
+2026-11-27 16:45:56,785 	 inspect_sb_benchmark.py 	 INFO 	 Saved config snapshot -> experiments/empirical/d784/mnist-K200-isotropic/ou_g3/inspect_config.log
+2026-11-27 16:45:56,785 	 inspect_sb_benchmark.py 	 INFO 	 Saved inspection log  -> experiments/empirical/d784/mnist-K200-isotropic/ou_g3/inspect.log
+2026-11-27 16:45:56,785 	 inspect_sb_benchmark.py 	 INFO 	 Saved diagnostic plot -> experiments/empirical/d784/mnist-K200-isotropic/ou_g3/inspect.png

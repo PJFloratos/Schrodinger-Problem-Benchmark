@@ -1,0 +1,12 @@
+reference: brownian_sigma_0.1
+mode: synthetic
+type: synthetic
+geometry: sphere
+n_components: 8
+cov_type: isotropic
+var: 0.003
+radius: 35.0
+prior_std: 1.0
+centroid_mode: kmeans
+attenuation_correction: true
+bridge_seed: 99

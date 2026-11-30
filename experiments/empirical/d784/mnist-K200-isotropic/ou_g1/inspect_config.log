@@ -4,7 +4,7 @@ type: mnist
 geometry: null
 n_components: 200
 cov_type: isotropic
-var: 0.005
+var: 0.0005
 radius: null
 prior_std: 1.0
 bridge_seed: 99

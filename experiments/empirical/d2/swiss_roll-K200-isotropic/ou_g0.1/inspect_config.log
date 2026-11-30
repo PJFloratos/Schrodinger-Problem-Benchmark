@@ -4,7 +4,7 @@ type: swiss_roll
 geometry: null
 n_components: 200
 cov_type: isotropic
-var: 0.001
+var: 0.005
 radius: null
-prior_std: 1.0
+prior_std: null
 bridge_seed: 99
