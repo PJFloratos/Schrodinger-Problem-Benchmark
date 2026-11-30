@@ -25,11 +25,10 @@ class Toy2DDataset(Dataset):
         dataset_type: str = "moons",
         seed: int = 0,
         normalize: Optional[bool] = None,
-        stats: Optional[Tuple[np.ndarray, float]] = None,
+        stats: Optional[Tuple[Union[np.ndarray, torch.Tensor], float]] = None,
         gaussian_mu: Tuple[float, float] = (5.0, 5.0),
-        gaussian_var: float = 2.0,
-        # gaussian_mu: Tuple[float, float] = (0.0, 0.0),
-        # gaussian_var: float = 0.0025,
+        # gaussian_var: float = 2.0,
+        gaussian_var: float = 0.002,
     ) -> None:
         super().__init__()
 
@@ -68,41 +67,35 @@ class Toy2DDataset(Dataset):
         else:
             raise ValueError(f"Unknown dataset type: {dataset_type}")
 
-        # Analytical Gaussian keeps its exact parameters unless explicitly asked otherwise
-        if normalize is None:
-            normalize = dataset_type != "gaussian"
-
-        if normalize:
+        self.normalize = bool(normalize)
+        if self.normalize:
             if stats is None:
-                mean = X.mean(axis=0)
+                mean_np = X.mean(axis=0)
                 scale = float(
-                    np.sqrt(((X - mean) ** 2).sum(axis=1).mean() / X.shape[1])
+                    np.sqrt(((X - mean_np) ** 2).sum(axis=1).mean() / X.shape[1])
                 )
+                mean = torch.tensor(mean_np, dtype=torch.float32)
             else:
-                mean, scale = stats
+                mean = torch.as_tensor(stats[0], dtype=torch.float32).reshape(-1)
+                scale = float(stats[1])
         else:
-            mean, scale = np.zeros(2), 1.0
+            mean = torch.zeros(X.shape[1], dtype=torch.float32)
+            scale = 1.0
 
-        self.mean = np.asarray(mean, dtype=np.float64)
-        self.scale = float(scale)
-        self.data = torch.tensor((X - self.mean) / self.scale, dtype=torch.float32)
+        self.mean: torch.Tensor = mean  # 1D tensor of shape (2,)
+        self.scale: float = scale  # isotropic scalar float
+        self.data = (torch.tensor(X, dtype=torch.float32) - self.mean) / self.scale
 
     ############################################################
     # Coordinate Mapping
     ############################################################
 
     @property
-    def stats(self):
+    def stats(self) -> Tuple[torch.Tensor, float]:
         return self.mean, self.scale
 
     def inverse_transform(self, x: torch.Tensor) -> torch.Tensor:
-        return x * self.scale + torch.as_tensor(
-            self.mean, dtype=x.dtype, device=x.device
-        )
-
-    def eps_normalized(self, eps_raw: float) -> float:
-        """Reference noise level to use in normalized space for a given raw-space eps."""
-        return eps_raw / self.scale**2
+        return x * self.scale + self.mean.to(device=x.device, dtype=x.dtype)
 
     ############################################################
     # Dataset API
@@ -115,4 +108,7 @@ class Toy2DDataset(Dataset):
         return self.n_samples
 
     def __str__(self) -> str:
-        return f"Toy2DDataset(type={self.dataset_type}, samples={len(self)}, scale={self.scale:.3f})"
+        return (
+            f"Toy2DDataset(type={self.dataset_type}, samples={len(self)}, "
+            f"normalize={self.normalize}, scale={self.scale:.3f})"
+        )

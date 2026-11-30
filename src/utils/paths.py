@@ -9,10 +9,13 @@ def format_ref_params(cfg: DictConfig) -> str:
 
     if ref_type == "brownian":
         sigma = float(cfg.get("sigma", 1.0))
-        tag = f"brownian_s{sigma:g}"
+        tag = f"brownian_sigma_{sigma:g}"
     elif ref_type == "ou":
         gamma = float(cfg.get("gamma", 1.0))
-        tag = f"ou_g{gamma:g}"
+        tag = f"ou_gamma{gamma:g}"
+    elif ref_type == "matched_ou":
+        gamma = float(cfg.get("gamma", 1.0))
+        tag = f"matched_ou_gamma{gamma:g}"
     else:
         raise ValueError(f"Unknown reference process: {ref_type}")
 
@@ -20,7 +23,13 @@ def format_ref_params(cfg: DictConfig) -> str:
 
 
 def format_dataset_slug(cfg: DictConfig) -> Tuple[str, str, str]:
-    """Resolves (<mode>, <dataset>, <dim>) path segments from Hydra config."""
+    """Resolves (<stage>, <seg2>, <seg3>) path segments from Hydra config.
+
+    Routing rules:
+      - Stage 1 (synthetic sphere / gaussian): ('stage1_sphere', <dataset>, <dim>)
+      - Stage 2 (synthetic manifold):          ('stage2_manifold', <dataset>, <dim>)
+      - Stage 3 (empirical datasets):          ('stage3_empirical', <dim>, <dataset>)
+    """
     d = int(cfg.dataset.input_dim)
     dim_slug = f"d{d}"
 
@@ -30,15 +39,20 @@ def format_dataset_slug(cfg: DictConfig) -> Tuple[str, str, str]:
         k = int(sb_cfg.n_components)
         cov = str(sb_cfg.get("cov_type", "isotropic")).lower()
 
+        if mode == "synthetic":
+            geom = str(sb_cfg.get("geometry", "sphere")).lower()
+            dataset_slug = f"K{k}-{cov}"
+
+            if geom == "sphere":
+                return "sphere", dataset_slug, dim_slug
+            if geom == "manifold":
+                return "manifold", dataset_slug, dim_slug
+            raise ValueError(f"Unknown synthetic geometry: {geom}")
+
         if mode == "empirical":
             base_type = str(sb_cfg.base_dataset.type).lower()
             dataset_slug = f"{base_type}-K{k}-{cov}"
-            return mode, dim_slug, dataset_slug
-
-        elif mode == "synthetic":
-            geom = str(sb_cfg.get("geometry", "sphere")).lower()
-            dataset_slug = f"{geom}-K{k}-{cov}"
-            return mode, dataset_slug, dim_slug
+            return "empirical", dim_slug, dataset_slug
 
         else:
             raise ValueError(f"Unknown SB benchmark mode: {mode}")
@@ -65,16 +79,16 @@ def _resolve_solver_and_variant(cfg: DictConfig) -> Tuple[str, str]:
 
 
 def get_ref_dir(cfg: DictConfig, root: Optional[Union[str, Path]] = None) -> Path:
-    """
-    Creates and returns:
-      - Synthetic: experiments/synthetic/<dataset>/<dim>/<ref_params>/
-      - Empirical: experiments/empirical/<dim>/<dataset>/<ref_params>/
+    """Creates and returns the reference-level benchmark directory:
+    - Stage 1 (Sphere):    experiments/sphere/<dataset>/<dim>/<ref_params>/
+    - Stage 2 (Manifold):  experiments/manifold/<dataset>/<dim>/<ref_params>/
+    - Stage 3 (Empirical): experiments/empirical/<dim>/<dataset>/<ref_params>/
     """
     base = Path(root if root is not None else cfg.get("experiments_dir", "experiments"))
-    seg1, seg2, seg3 = format_dataset_slug(cfg)
+    stage, seg2, seg3 = format_dataset_slug(cfg)
     ref_params = format_ref_params(cfg)
 
-    ref_dir = base / seg1 / seg2 / seg3 / ref_params
+    ref_dir = base / stage / seg2 / seg3 / ref_params
     ref_dir.mkdir(parents=True, exist_ok=True)
     return ref_dir
 
@@ -82,9 +96,8 @@ def get_ref_dir(cfg: DictConfig, root: Optional[Union[str, Path]] = None) -> Pat
 def setup_experiment_dirs(
     cfg: DictConfig, root: Optional[Union[str, Path]] = None
 ) -> Dict[str, Path]:
-    """
-    Creates and returns the full solver experiment tree under <ref_params>/:
-      experiments/<mode>/<dataset>/<dim>/<ref_params>/<solver>/<variant>/
+    """Creates and returns the full solver experiment tree under <ref_params>/:
+    experiments/<stage>/.../<ref_params>/<solver>/<variant>/
     """
     ref_dir = get_ref_dir(cfg, root=root)
     solver, variant = _resolve_solver_and_variant(cfg)

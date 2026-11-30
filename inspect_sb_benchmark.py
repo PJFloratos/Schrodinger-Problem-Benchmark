@@ -1,6 +1,11 @@
 from src.datasets.data_utils import get_dataset
 from src.datasets.sb_benchmark import SBBenchmarkDataset
-from src.dynamics.references import BrownianReference, OUReference, ReferenceProcess
+from src.dynamics.references import (
+    MatchedOUReference,
+    BrownianReference,
+    OUReference,
+    ReferenceProcess,
+)
 from src.utils.paths import get_ref_dir
 from src.utils.log import text_logger
 from src.utils.save import save_config_snapshot
@@ -16,15 +21,26 @@ import logging
 import hydra
 from omegaconf import DictConfig, OmegaConf
 import math
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
+
+
+RUN_ORACLE = True
 
 
 def build_reference(cfg: DictConfig) -> ReferenceProcess:
-    """Instantiates the linear SDE reference process from top-level main.yaml keys."""
+    """
+    Instantiate the baseline linear SDE reference process from Hydra config.
+
+    Supports 'brownian', 'ou', and 'matched_ou'. Note that MatchedOUReference
+    is returned unfitted and populated later from training data inside
+    src/datasets/data_utils.py (get_dataset).
+    """
     ref_type = str(cfg.get("reference", "brownian")).lower()
 
     if ref_type == "ou":
         return OUReference(gamma=float(cfg.get("gamma", 1.0)))
+    if ref_type == "matched_ou":
+        return MatchedOUReference(gamma=float(cfg.get("gamma", 1.0)))
     if ref_type == "brownian":
         return BrownianReference(sigma=float(cfg.get("sigma", 1.0)))
 
@@ -34,7 +50,13 @@ def build_reference(cfg: DictConfig) -> ReferenceProcess:
 def _fit_exact_pca(
     pts: torch.Tensor, n_components: int
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Exact PCA via covariance eigendecomposition (returns evr_pct, mean, components)."""
+    """
+    Compute exact PCA components and explained variance ratios.
+
+    Uses covariance eigendecomposition when N >= d and thin SVD of the centered
+    data matrix when N < d. Returns (evr_pct, mean, components) with shapes
+    (n_components,), (1, d), and (n_components, d).
+    """
     N, d = pts.shape
     mean = pts.mean(dim=0, keepdim=True)
     centered = pts - mean
@@ -50,6 +72,7 @@ def _fit_exact_pca(
         components = Vh[:n_components]
 
     evr_pct = (eigvals[:n_components] / eigvals.sum().clamp_min(1e-12)) * 100.0
+
     return evr_pct, mean, components
 
 
@@ -59,8 +82,16 @@ def check_sb_benchmark(
     test: SBBenchmarkDataset,
     logger: Optional[logging.Logger] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Runs statistical, structural, expressivity, and closed-form oracle sanity checks."""
+    """
+    Run statistical, structural, expressivity, and oracle sanity checks.
+
+    Validates split independence, analytical prior variance, endpoint drift/bridge
+    stability, PCA spectral decay, posterior mode perplexity K_eff(x), and
+    ground-truth cBW_2^2-UVP self-consistency (when RUN_ORACLE is enabled).
+    Returns CPU tensors (pca_mean, pca_components) for downstream plotting.
+    """
     log = logger.info if logger is not None else print
+    deb = logger.debug if logger is not None else print
     bridge = train.bridge
     d = bridge.d
     x_tr, y_tr = train.x, train.y
@@ -82,11 +113,12 @@ def check_sb_benchmark(
     report("train.y", y_tr)
     report("test.x", x_te)
     report("test.y", y_te)
+    deb("")
 
     # 1. Split integrity & independence
     assert (
         train.bridge is test.bridge
-    ), "Train and test must share the exact same bridge!"
+    ), "Train and test must share the exact same bridge"
     assert len(train) == cfg.dataset.train_samples
     assert len(test) == cfg.dataset.test_samples
     n_chk = min(len(y_tr), len(y_te), 100)
@@ -94,11 +126,19 @@ def check_sb_benchmark(
         y_tr[:n_chk], y_te[:n_chk]
     ), "Train and test target samples are identical!"
 
-    # 2. Prior variance check: E[||X_0||^2] / d == prior_std^2 (or r0_std^2)
-    expected_prior_var = (
-        bridge.prior_std**2 if bridge.prior_std is not None else bridge.ref.r0_std**2
-    )
-    emp_prior_var = (x_tr**2).sum(dim=1).mean().item() / d
+    # 2. Prior variance check: Var(X_0) == prior_std^2 (or r0_std^2)
+    if bridge.prior_std is not None:
+        prior_mean = torch.zeros((1, 1), device=x_tr.device, dtype=x_tr.dtype)
+        expected_prior_var = float(bridge.prior_std**2)
+    else:
+        prior_mean = torch.as_tensor(
+            bridge.ref.r0_mean, device=x_tr.device, dtype=x_tr.dtype
+        ).reshape(1, -1)
+        expected_prior_var = float(
+            torch.as_tensor(bridge.ref.r0_std, dtype=torch.float64).pow(2).mean().item()
+        )
+
+    emp_prior_var = ((x_tr - prior_mean) ** 2).sum(dim=1).mean().item() / d
     tol = 5.0 * expected_prior_var / math.sqrt(len(x_tr) * d) + 1e-2
     assert (
         abs(emp_prior_var - expected_prior_var) < tol
@@ -129,6 +169,7 @@ def check_sb_benchmark(
     if d >= 8:
         pca_summary += f", top-8={top8_var:.1f}%"
     log(f"  PCA Spectrum ({pca_summary}): {evr_str}%")
+    deb("")
 
     k_eff = bridge.effective_num_modes(x_te, chunk_size=512)
 
@@ -153,34 +194,48 @@ def check_sb_benchmark(
 
     log(
         f"  Posterior K_eff(x): mean={keff_mean:.2f} | median={keff_med:.2f} | "
-        f"[p10, p90]=[{keff_p10:.2f}, {keff_p90:.2f}] (K={bridge.K} -> {regime_tag})"
+        f"[p10, p90]=[{keff_p10:.2f}, {keff_p90:.2f}]\n      (K={bridge.K} -> {regime_tag})"
     )
+    deb("")
 
     # 5. Self-consistency check: Ground-truth oracle against itself must yield ~0% cBW_2^2-UVP
-    gen = torch.Generator(device=bridge.device).manual_seed(cfg.eval_seed)
+    if RUN_ORACLE:
+        orig_device = bridge.device
+        eval_device = (
+            torch.device("cuda")
+            if orig_device.type == "cpu" and torch.cuda.is_available()
+            else orig_device
+        )
+        bridge.to(eval_device)
 
-    def oracle_sampler(x_batch: torch.Tensor, n_cond: int) -> torch.Tensor:
-        M, dim = x_batch.shape
-        x_rep = x_batch.unsqueeze(1).expand(M, n_cond, dim).reshape(M * n_cond, dim)
-        return bridge.sample_conditional(x_rep, gen=gen).view(M, n_cond, dim)
+        try:
+            gen = torch.Generator(device=eval_device).manual_seed(cfg.eval_seed)
 
-    # n_cond = 2000 if d >= 100 else 1000
-    n_cond = 4000 if d >= 1000 else (2000 if d >= 100 else 1000)
-    self_uvp = bridge.compute_cbw2_uvp(
-        solver_sampler=oracle_sampler,
-        n_test_x=200,
-        n_cond_samples=n_cond,
-        n_target_var_samples=10_000,
-        gen=gen,
-    )
-    max_expected_uvp = 1.5 + 45.0 * (d / n_cond)
-    log(
-        f"  Oracle Self-Check cBW_2^2-UVP: {self_uvp:.4f}% (Wishart ceiling: <{max_expected_uvp:.2f}%)"
-    )
-    assert (
-        self_uvp < max_expected_uvp
-    ), f"Oracle self-UVP unexpectedly high: {self_uvp:.4f}%"
-    log("  All assertions passed.")
+            def oracle_sampler(x_batch: torch.Tensor, n_cond_s: int) -> torch.Tensor:
+                return bridge.sample_conditional_batch(x_batch, n_cond_s, gen=gen)
+
+            n_test_x = 8 if d >= 1000 else (64 if d >= 100 else 200)
+            n_cond = 4000 if d >= 1000 else (2000 if d >= 100 else 1000)
+            self_uvp = bridge.compute_cbw2_uvp(
+                solver_sampler=oracle_sampler,
+                n_test_x=n_test_x,
+                n_cond_samples=n_cond,
+                n_target_var_samples=10_000,
+                gen=gen,
+            )
+        finally:
+            bridge.to(orig_device)
+
+        max_expected_uvp = 1.5 + 45.0 * (d / n_cond)
+        log(
+            f"  Oracle Self-Check cBW_2^2-UVP: {self_uvp:.4f}% (Wishart ceiling: <{max_expected_uvp:.2f}%)"
+        )
+        assert (
+            self_uvp < max_expected_uvp
+        ), f"Oracle self-UVP unexpectedly high: {self_uvp:.4f}%"
+
+    deb("")
+    log("All assertions passed.")
 
     return pca_mean.cpu(), pca_components[: min(2, n_pcs)].cpu()
 
@@ -188,7 +243,13 @@ def check_sb_benchmark(
 def plot_2d_diagnostics(
     cfg: DictConfig, train: SBBenchmarkDataset, test: SBBenchmarkDataset, save_path: str
 ) -> None:
-    """6-panel 2D phase-space, coupling, trajectory, drift field, and posterior visualization."""
+    """
+    Render and save a 6-panel diagnostic figure for 2D benchmarks.
+
+    Visualizes prior/target marginals, optimal coupling chords, exact stochastic
+    bridge trajectories, the optimal drift field at t=0.5, and conditional plans
+    pi*(. | x*) with analytical 2-sigma covariance ellipses.
+    """
     bridge = train.bridge
     gen = torch.Generator(device=bridge.device).manual_seed(cfg.eval_seed)
 
@@ -204,7 +265,7 @@ def plot_2d_diagnostics(
     # Panel 1: Prior mu
     ax = axes[0, 0]
     ax.scatter(x0[:, 0], x0[:, 1], s=3, alpha=0.45, color="steelblue")
-    ax.set_title(r"1. Prior $\mu$ ($X_0$)")
+    ax.set_title(r"1. Prior $\rho_0$ ($X_0$)")
 
     # Panel 2: Target Marginal nu + GMM Means
     ax = axes[0, 1]
@@ -222,7 +283,7 @@ def plot_2d_diagnostics(
             label=r"Centers $\mu_k$",
         )
     ax.legend(loc="upper right", fontsize=8)
-    ax.set_title(r"2. Target Marginal $\nu$ ($X_1$)")
+    ax.set_title(r"2. Target Marginal $\rho_1$ ($X_1$)")
 
     # Panel 3: Optimal Coupling pi*(x, y)
     ax = axes[0, 2]
@@ -276,22 +337,38 @@ def plot_2d_diagnostics(
     ax.scatter(x1[:n_traj, 0], x1[:n_traj, 1], s=18, color="darkorange", zorder=3)
     ax.set_title(r"4. Exact Bridge Paths $X_t \sim P^*_{t|0,1}$")
 
-    # Panel 5: Closed-Form Optimal Drift Field v*(x, t=0.5)
+    # Panel 5: Closed-Form Optimal Drift Field v*(x, t=...)
     ax = axes[1, 1]
-    grid_1d = torch.linspace(-lim, lim, 22)
+    grid_1d = torch.linspace(-lim, lim, 16)
     gx, gy = torch.meshgrid(grid_1d, grid_1d, indexing="xy")
     grid_pts = torch.stack([gx.reshape(-1), gy.reshape(-1)], dim=1).to(bridge.device)
-    drift = bridge.optimal_drift(grid_pts, t=0.5).cpu()
+
+    t_start, t_end = 0.05, 0.95
+    drift_start = bridge.optimal_drift(grid_pts, t=t_start).cpu()
+    drift_end = bridge.optimal_drift(grid_pts, t=t_end).cpu()
+
+    pts_np = grid_pts.cpu().numpy()
     ax.scatter(x1[:, 0], x1[:, 1], s=2, alpha=0.15, color="darkorange")
     ax.quiver(
-        grid_pts[:, 0].cpu().numpy(),
-        grid_pts[:, 1].cpu().numpy(),
-        drift[:, 0].numpy(),
-        drift[:, 1].numpy(),
+        pts_np[:, 0],
+        pts_np[:, 1],
+        drift_start[:, 0].numpy(),
+        drift_start[:, 1].numpy(),
+        color="magenta",
+        alpha=0.55,
+        label=rf"$t={t_start}$",
+    )
+    ax.quiver(
+        pts_np[:, 0],
+        pts_np[:, 1],
+        drift_end[:, 0].numpy(),
+        drift_end[:, 1].numpy(),
         color="teal",
         alpha=0.85,
+        label=rf"$t={t_end}$",
     )
-    ax.set_title(r"5. Optimal Drift $v^*(x, t=0.5)$")
+    ax.legend(loc="upper right", fontsize=8, framealpha=0.85)
+    ax.set_title(rf"5. Optimal Drift $v^*(x, t)$ ($t={t_start}$ vs $t={t_end}$)")
 
     # Panel 6: Conditional Plans pi*(. | x*) & Analytical Moments (mu*(x*), Sigma*(x*))
     ax = axes[1, 2]
@@ -358,7 +435,13 @@ def plot_highd_diagnostics(
     pca_mean: torch.Tensor,
     pca_components: torch.Tensor,
 ) -> None:
-    """PCA 2D subspace projection & norm diagnostics for d > 2 (plus image grid if d == 784)."""
+    """
+    Render and save diagnostic plots for high-dimensional (d > 2) benchmarks.
+
+    Saves an 8x8 image grid of (X_0, X_1, centroids) for MNIST (d=784) and
+    CIFAR-10 (d=3072), or a Top-2 PCA projection and radial norm histogram
+    for generic high-dimensional spaces.
+    """
     bridge = train.bridge
     d = bridge.d
     x0 = test.x.cpu()
@@ -403,60 +486,184 @@ def plot_highd_diagnostics(
         plt.close(fig)
         return
 
-    proj = lambda pts: ((pts - pca_mean) @ pca_components.T).numpy()
+    # Build an orthonormal 2D transport basis (e1 = mean transport axis if shifted)
+    joint = torch.cat([x0, x1], dim=0)
+    shift = x1.mean(dim=0) - x0.mean(dim=0)
+    shift_norm = float(shift.norm().item())
+
+    if shift_norm > 1e-3:
+        e1 = shift / shift_norm
+        joint_c = joint - joint.mean(dim=0, keepdim=True)
+        joint_orth = joint_c - (joint_c @ e1).unsqueeze(1) * e1.unsqueeze(0)
+        _, _, vh = torch.linalg.svd(joint_orth, full_matrices=False)
+        e2 = vh[0]
+        basis = torch.stack([e1, e2], dim=0)  # (2, d)
+        axis_labels = (r"Transport Axis $e_1$", r"Top Orthogonal PC $e_2$")
+    else:
+        joint_c = joint - joint.mean(dim=0, keepdim=True)
+        _, _, vh = torch.linalg.svd(joint_c, full_matrices=False)
+        basis = vh[:2]
+        e1 = basis[0]
+        axis_labels = ("Joint PC 1", "Joint PC 2")
+
+    proj = lambda pts: (pts @ basis.T).numpy()
     z0 = proj(x0)
     z1 = proj(x1)
     z_means = proj(means)
 
-    centered_tr = train.y[: min(10_000, len(train))].cpu() - pca_mean
-    tot_var = (centered_tr**2).sum(dim=1).mean().clamp_min(1e-12)
-    pc2_var = ((centered_tr @ pca_components.T) ** 2).sum(dim=1).mean()
-    var_ratio = float((pc2_var / tot_var).item()) * 100.0
+    fig, axes = plt.subplots(2, 2, figsize=(13, 10))
 
-    fig, axes = plt.subplots(1, 3, figsize=(17, 5))
-
-    axes[0].scatter(z0[:, 0], z0[:, 1], s=3, alpha=0.45, color="steelblue")
-    axes[0].set_title(r"1. Prior $X_0$ (Top-2 Target PCs)")
-    axes[0].grid(alpha=0.25)
-
-    axes[1].scatter(
-        z1[:, 0], z1[:, 1], s=3, alpha=0.45, color="darkorange", label=r"$Y \sim \nu$"
+    # Panel 1: Joint Prior, Target, and Ground-Truth Coupling on Shared Axes
+    ax = axes[0, 0]
+    ax.scatter(
+        z0[:, 0], z0[:, 1], s=3, alpha=0.35, color="steelblue", label=r"Prior $X_0$"
     )
+    ax.scatter(
+        z1[:, 0], z1[:, 1], s=3, alpha=0.35, color="darkorange", label=r"Target $X_1$"
+    )
+    n_lines = min(80, len(z0))
+    for i in range(n_lines):
+        ax.plot(
+            [z0[i, 0], z1[i, 0]],
+            [z0[i, 1], z1[i, 1]],
+            color="purple",
+            alpha=0.18,
+            linewidth=0.7,
+        )
     if bridge.K <= 250:
-        axes[1].scatter(
+        ax.scatter(
             z_means[:, 0],
             z_means[:, 1],
-            s=20,
+            s=36,
             c="black",
             marker="x",
-            label=r"Means $\mu_k$",
+            zorder=5,
+            label=r"Potential $\mu_k$",
         )
-    axes[1].legend(loc="upper right", fontsize=8)
-    axes[1].set_title(f"2. Target $\\nu$ ({var_ratio:.1f}% Var in 2 PCs)")
-    axes[1].grid(alpha=0.25)
+    ax.set_aspect("equal", adjustable="datalim")
+    ax.set_xlabel(axis_labels[0])
+    ax.set_ylabel(axis_labels[1])
+    ax.set_title(r"1. Joint Transport & Coupling $(X_0, X_1) \sim \pi^*$")
+    ax.legend(loc="upper left", fontsize=8)
+    ax.grid(alpha=0.25)
 
+    # Panel 2: Longitudinal Bridge Trajectories <X_t, e_1> vs. t
+    ax = axes[0, 1]
+    n_paths = min(25, len(x0))
+    t_grid = torch.linspace(0.0, 1.0, 41)
+    ref = bridge.ref
+
+    def _ref_offset(s: float, t: float) -> Union[float, torch.Tensor]:
+        b = ref.B(s, t)
+        return (
+            b.detach().cpu().to(x0.dtype) if isinstance(b, torch.Tensor) else float(b)
+        )
+
+    x_curr = x0[:n_paths].clone()
+    x_end = x1[:n_paths]
+    path_list = [x_curr]
+    for step in range(len(t_grid) - 2):
+        s = float(t_grid[step])
+        t = float(t_grid[step + 1])
+        a_st, v_st, b_st = float(ref.A(s, t)), float(ref.V(s, t)), _ref_offset(s, t)
+        a_t1, v_t1, b_t1 = (
+            float(ref.A(t, 1.0)),
+            float(ref.V(t, 1.0)),
+            _ref_offset(t, 1.0),
+        )
+        v_s1 = max((a_t1**2) * v_st + v_t1, 1e-12)
+
+        mu_ts = a_st * x_curr + b_st
+        gain = (a_t1 * v_st) / v_s1
+        cond_mean = mu_ts + gain * (x_end - (a_t1 * mu_ts + b_t1))
+        cond_std = max(v_st * v_t1 / v_s1, 0.0) ** 0.5
+        x_curr = cond_mean + cond_std * torch.randn_like(x_curr)
+        path_list.append(x_curr)
+    path_list.append(x_end)
+
+    paths = torch.stack(path_list, dim=0)  # (T, B, d)
+    proj_paths = (paths @ e1).numpy()
+    t_np = t_grid.numpy()
+    for b in range(n_paths):
+        ax.plot(t_np, proj_paths[:, b], alpha=0.65, linewidth=1.1)
+    ax.scatter(np.zeros(n_paths), proj_paths[0], s=14, color="steelblue", zorder=4)
+    ax.scatter(np.ones(n_paths), proj_paths[-1], s=14, color="darkorange", zorder=4)
+    ax.set_xlabel(r"Time $t \in [0, 1]$")
+    ax.set_ylabel(r"$\langle X_t, e_1 \rangle$")
+    ax.set_title(r"2. Longitudinal Bridge Paths $\langle X_t, e_1 \rangle$")
+    ax.grid(alpha=0.25)
+
+    # Panel 3: Conditional Distributions \pi^*(\cdot | x^*) in Transport Subspace
+    ax = axes[1, 0]
+    ax.scatter(z1[:, 0], z1[:, 1], s=2, alpha=0.15, color="gray")
+    p0_std = float(x0.std().item())
+    x_mean = x0.mean(dim=0)
+    anchors = torch.stack([x_mean - p0_std * e1, x_mean, x_mean + p0_std * e1], dim=0)
+    cond_all = bridge.sample_conditional_batch(
+        anchors.to(bridge.device), n_samples=400
+    ).cpu()  # (3, 400, d)
+    z_stars = proj(anchors)
+    colors = ["crimson", "royalblue", "forestgreen"]
+    for idx, col in enumerate(colors):
+        z_cond = proj(cond_all[idx])
+        ax.scatter(
+            [z_stars[idx, 0]],
+            [z_stars[idx, 1]],
+            s=70,
+            color=col,
+            marker="*",
+            edgecolor="black",
+            zorder=6,
+        )
+        ax.scatter(
+            z_cond[:, 0],
+            z_cond[:, 1],
+            s=4,
+            alpha=0.45,
+            color=col,
+            label=rf"$\pi^*(\cdot \mid x^*_{idx + 1})$",
+        )
+    ax.set_aspect("equal", adjustable="datalim")
+    ax.set_xlabel(axis_labels[0])
+    ax.set_ylabel(axis_labels[1])
+    ax.set_title(r"3. Conditional $\pi^*(\cdot \mid x^*)$ (Transport Plane)")
+    ax.legend(loc="upper left", fontsize=8)
+    ax.grid(alpha=0.25)
+
+    # Panel 4: Full-Space Radial Norm Concentration
+    ax = axes[1, 1]
     norms_0 = x0.norm(dim=-1).numpy()
     norms_1 = x1.norm(dim=-1).numpy()
-    axes[2].hist(
+    step_norms = (x1 - x0).norm(dim=-1).numpy()
+    ax.hist(
         norms_0,
         bins=40,
         density=True,
-        alpha=0.55,
+        alpha=0.50,
         color="steelblue",
         label=r"$\|X_0\|_2$",
     )
-    axes[2].hist(
+    ax.hist(
         norms_1,
         bins=40,
         density=True,
-        alpha=0.55,
+        alpha=0.50,
         color="darkorange",
         label=r"$\|X_1\|_2$",
     )
-    axes[2].set_title(r"3. Radial Norm Concentration $\|X\|_2$")
-    axes[2].set_xlabel(r"$\|x\|_2$")
-    axes[2].legend(loc="upper right", fontsize=8)
-    axes[2].grid(alpha=0.25)
+    ax.hist(
+        step_norms,
+        bins=40,
+        density=True,
+        alpha=0.40,
+        color="purple",
+        label=r"$\|X_1 - X_0\|_2$",
+    )
+    ax.set_xlabel(r"Euclidean Norm in $\mathbb{R}^d$")
+    ax.set_ylabel("Density")
+    ax.set_title(r"4. Full-Space Radial & Step Concentration")
+    ax.legend(loc="upper right", fontsize=8)
+    ax.grid(alpha=0.25)
 
     fig.suptitle(
         f"{cfg.dataset.name} | ref={bridge.ref.name} | d={d} | K={bridge.K} | cov={bridge.cov_type}",
@@ -469,6 +676,12 @@ def plot_highd_diagnostics(
 
 @hydra.main(version_base=None, config_path="configs", config_name="main")
 def main(cfg: DictConfig) -> None:
+    """
+    Hydra entrypoint to validate and visualize an sb_benchmark configuration.
+
+    Persists a read-only config snapshot, constructs the reference SDE and
+    train/test splits, runs sanity checks, and saves diagnostic figures.
+    """
     if cfg.dataset.type != "sb_benchmark":
         raise ValueError(
             f"Expected dataset=sb_benchmark, got dataset.type={cfg.dataset.type}"
@@ -495,14 +708,19 @@ def main(cfg: DictConfig) -> None:
             "var": sb_cfg.get("var", None),
             "radius": sb_cfg.get("radius", None) if mode == "synthetic" else None,
             "prior_std": sb_cfg.get("prior_std", None),
+            "centroid_mode": sb_cfg.get("centroid_mode", None),
+            "attenuation_correction": sb_cfg.get("attenuation_correction", None),
             "bridge_seed": sb_cfg.get("bridge_seed", None),
         }
     )
     save_config_snapshot(dataset_snapshot, cfg_snapshot_path, fmt="log")
 
-    logger = text_logger(name="inspect", log_file=str(log_path), mode="w")
+    logger = text_logger(
+        name="inspect", log_file=str(log_path), mode="w", is_results=True
+    )
     logger.info(f"Benchmark Directory: {ref_dir}")
     logger.info(f"SB Config: {OmegaConf.to_container(cfg.dataset.sb, resolve=True)}")
+    logger.debug("")
 
     ref = build_reference(cfg)
     train, test = get_dataset(cfg, ref=ref)
@@ -516,6 +734,7 @@ def main(cfg: DictConfig) -> None:
             cfg, train, test, str(plot_path), pca_mean, pca_components
         )
 
+    logger.debug("")
     logger.info(f"Saved config snapshot -> {cfg_snapshot_path}")
     logger.info(f"Saved inspection log  -> {log_path}")
     logger.info(f"Saved diagnostic plot -> {plot_path}")

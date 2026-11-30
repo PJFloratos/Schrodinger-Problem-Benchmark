@@ -8,6 +8,9 @@ import torch
 import math
 from typing import Callable, Literal, Optional, Tuple, Union
 
+import time
+from tqdm.auto import tqdm
+
 
 CovType = Literal["isotropic", "diagonal", "full"]
 PriorSampler = Callable[[int, torch.device, torch.Generator], torch.Tensor]
@@ -18,7 +21,7 @@ class AnalyticSchrodingerBridge:
     Ground-truth Schrödinger Bridge benchmark constructed via a log-GMM terminal
     potential paired with an arbitrary affine linear SDE reference measure R:
 
-        dX_t = (alpha(t) X_t + beta(t)) dt + sigma(t) dW_t
+        dX_t = (alpha(t) X_t + beta(t)) dt + sigma(t) dW_t,
         psi^*(y) = log sum_{k=1}^K w_k N(y; mu_k, Sigma_k)
 
     Provides closed-form sampling from:
@@ -26,7 +29,7 @@ class AnalyticSchrodingerBridge:
     - Conditional plan:       y ~ pi^*(. | x)
     - Joint coupling:         (x, y) ~ pi^*
     - Target marginal:        y ~ nu
-    - Exact bridge paths:     X_t ~ P^*_{t | 0,1}(. | x_0, x_1) = R_{t | 0,1}(. | x_0, x_1)
+    - Exact bridge paths:     X_t ~ P^*_{t | 0,1}(. | x_0, x_1)
     - Optimal drift field:    v^*(x, t)
     - Conditional moments:    (mu^*(x), Sigma^*(x)) and cBW_2^2-UVP
     """
@@ -41,7 +44,29 @@ class AnalyticSchrodingerBridge:
         prior_std: Optional[float] = None,
         device: Union[str, torch.device] = "cpu",
         dtype: torch.dtype = torch.float32,
+        log_weights: Optional[torch.Tensor] = None,
     ) -> None:
+        """
+        Initializes the analytical Schrödinger Bridge and caches $t=0 to 1$ factors.
+
+        Args:
+            ref: Affine linear-Gaussian reference process R.
+            means: Component centroids $mu_k$ of shape (K, d).
+            covs: Component covariance parameters $Sigma_k$ formatted according
+                to `cov_type`: (K,) for isotropic, (K, d) for diagonal, or
+                (K, d, d) for full covariance matrices.
+            weights: Optional strictly positive mixture weights of shape (K,).
+                Normalized automatically to sum to 1. Ignored if `log_weights`
+                is provided. Defaults to uniform weights $1/K$.
+            cov_type: Covariance structure ("isotropic", "diagonal", or "full").
+            prior_std: Optional scalar standard deviation for isotropic Gaussian
+                initial prior $mu = N(0, {prior\\_std}^2 I_d)$.
+                If `None`, delegates prior sampling to `ref.sample_prior`.
+            device: Target PyTorch device for stored tensors.
+            dtype: Floating-point precision for stored tensors.
+            log_weights: Optional unnormalized finite log-weights of shape (K,).
+                Normalized via `log_softmax`. Takes precedence over `weights`.
+        """
         self.ref = ref
         self.device = torch.device(device)
         self.dtype = dtype
@@ -55,9 +80,16 @@ class AnalyticSchrodingerBridge:
         self.means = means.to(device=self.device, dtype=self.dtype)
         self.K, self.d = self.means.shape
 
-        if weights is None:
-            weights = torch.full(
-                (self.K,), 1.0 / self.K, device=self.device, dtype=self.dtype
+        if log_weights is not None:
+            lw = log_weights.to(device=self.device, dtype=self.dtype)
+            if lw.shape != (self.K,) or not torch.isfinite(lw).all():
+                raise ValueError(
+                    "`log_weights` must have shape (K,) with finite entries."
+                )
+            self.log_weights = torch.log_softmax(lw, dim=0)
+        elif weights is None:
+            self.log_weights = torch.full(
+                (self.K,), -math.log(self.K), device=self.device, dtype=self.dtype
             )
         else:
             weights = weights.to(device=self.device, dtype=self.dtype)
@@ -66,7 +98,7 @@ class AnalyticSchrodingerBridge:
                     "`weights` must have shape (K,) with strictly positive entries."
                 )
             weights = weights / weights.sum()
-        self.log_weights = torch.log(weights)
+            self.log_weights = torch.log(weights)
 
         self.covs = self._validate_and_format_covs(covs)
 
@@ -176,10 +208,13 @@ class AnalyticSchrodingerBridge:
         self, x_query: torch.Tensor, v_t1: Union[float, torch.Tensor]
     ) -> torch.Tensor:
         """
-        Evaluates normalized responsibilities w_hat_k(x, t) without materializing
-        (B, K, d) tensors whenever v_t1 is well-conditioned (>= 1e-2).
-        """
+        Evaluate normalized Bayes responsibilities w_hat_k(x, t).
+
+        Uses matrix-free BLAS GEMM quadratic expansions when V_{t1} >= 1e-2 to
+        avoid (B, K, d) memory allocation, switching to explicit differences
+        near t -> 1 for numerical stability.
         B = x_query.shape[0]
+        """
         if isinstance(v_t1, torch.Tensor):
             if v_t1.ndim == 0:
                 min_v = float(v_t1.item())
@@ -333,7 +368,7 @@ class AnalyticSchrodingerBridge:
     def sample_prior(
         self, n_samples: int, gen: Optional[torch.Generator] = None
     ) -> torch.Tensor:
-        """Draws initial samples x ~ mu."""
+        """Draw i.i.d. initial states x ~ mu."""
         if self.prior_std is None:
             return self.ref.sample_prior(n_samples, (self.d,), self.device, gen).to(
                 dtype=self.dtype
@@ -361,13 +396,17 @@ class AnalyticSchrodingerBridge:
             return torch.empty((0, self.d), device=self.device, dtype=self.dtype)
 
         out = torch.empty((B, self.d), device=self.device, dtype=self.dtype)
-        eye = (
-            torch.eye(self.d, device=self.device, dtype=self.dtype).unsqueeze(0)
-            if self.cov_type == "full"
-            else None
+
+        starts = range(0, B, chunk_size)
+        starts = tqdm(
+            starts,
+            desc="    sample_conditional",
+            unit="batch",
+            leave=False,
         )
 
-        for start in range(0, B, chunk_size):
+        # for start in range(0, B, chunk_size):
+        for start in starts:
             x_chunk = x[start : start + chunk_size]
             mu_01 = self.ref.mu(x_chunk, 0.0, 1.0)
             weights = self._posterior_weights(mu_01, self._v01)
@@ -411,9 +450,7 @@ class AnalyticSchrodingerBridge:
     def sample_joint(
         self, n_samples: int, gen: Optional[torch.Generator] = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Draws paired ground-truth coupling samples (x, y) ~ pi^*
-        """
+        """Draw paired ground-truth coupling samples (x, y) ~ pi^*."""
         x = self.sample_prior(n_samples, gen=gen)
         y = self.sample_conditional(x, gen=gen)
 
@@ -423,9 +460,7 @@ class AnalyticSchrodingerBridge:
     def sample_target(
         self, n_samples: int, gen: Optional[torch.Generator] = None
     ) -> torch.Tensor:
-        """
-        Draws marginal target samples y ~ nu = int pi^*(. | x) dmu(x)
-        """
+        """Draw marginal target samples y ~ nu = int pi^*(. | x) dmu(x)."""
         _, y = self.sample_joint(n_samples, gen=gen)
 
         return y
@@ -439,10 +474,7 @@ class AnalyticSchrodingerBridge:
         gen: Optional[torch.Generator] = None,
         return_noise: bool = False,
     ) -> torch.Tensor:
-        """
-        Exact intermediate state X_t ~  R_{t|0,1}(. | x0, x1),
-        enabling discretization-free Forward KL evaluation.
-        """
+        """Sample exact intermediate bridge states X_t ~ P^*_{t | 0,1}(. | x0, x1)."""
         return self.ref.sample_bridge(x0, x1, t, gen=gen, return_noise=return_noise)
 
     # ------------------------------------------------------------------
@@ -456,8 +488,9 @@ class AnalyticSchrodingerBridge:
         chunk_size: int = 512,
     ) -> torch.Tensor:
         """
-        Evaluates the exact optimal Schrödinger Bridge drift vector field (Eq. 5):
-            v^*(x, t) = f(x, t) - sigma^2(t) A_{t1} sum_{k=1}^K w_hat_k(x, t) (Sigma_k + V_{t1} I_d)^{-1} (mu_{t1}(x) - mu_k)
+        Evaluates the exact optimal Schrödinger Bridge drift vector field):
+            v^*(x, t) = f(x, t) - sigma^2(t) A_{t1} sum_{k=1}^K w_hat_k(x, t) *
+                    (Sigma_k + V_{t1} I_d)^{-1} (mu_{t1}(x) - mu_k)
         """
         if isinstance(t, torch.Tensor) and t.ndim == 0:
             t = float(t.item())
@@ -520,8 +553,8 @@ class AnalyticSchrodingerBridge:
                 expected_score = (weights.unsqueeze(-1) * scaled_diff).sum(dim=1)
 
             f_xt = self.ref.drift(x_chunk, t_chunk)
-            sig_sq = self.ref._bcast_val(self.ref.sigma_sq(t_chunk), x_chunk)
-            a_t1 = self.ref._bcast_val(self.ref.A(t_chunk, 1.0), x_chunk)
+            sig_sq = self.ref._time(self.ref.sigma_sq(t_chunk), x_chunk)
+            a_t1 = self.ref._time(self.ref.A(t_chunk, 1.0), x_chunk)
 
             out[start : start + chunk_size] = f_xt - sig_sq * a_t1 * expected_score
 
@@ -557,6 +590,118 @@ class AnalyticSchrodingerBridge:
         return mean, cov
 
     @torch.no_grad()
+    def sample_conditional_batch(
+        self,
+        x: torch.Tensor,
+        n_samples: int,
+        gen: Optional[torch.Generator] = None,
+    ) -> torch.Tensor:
+        """
+        Draws `n_samples` i.i.d. conditional samples y ~ pi^*(. | x_m) for each
+        row x_m in `x` (shape [M, d] -> [M, n_samples, d]), computing routing
+        weights only once per anchor x_m.
+        """
+        x = x.to(device=self.device, dtype=self.dtype)
+        M = x.shape[0]
+        if M == 0 or n_samples == 0:
+            return torch.empty(
+                (M, n_samples, self.d), device=self.device, dtype=self.dtype
+            )
+
+        mu_01 = self.ref.mu(x, 0.0, 1.0)  # (M, d)
+        weights = self._posterior_weights(mu_01, self._v01)  # (M, K)
+        k_all = torch.multinomial(
+            weights, num_samples=n_samples, replacement=True, generator=gen
+        )  # (M, n_samples)
+
+        out = torch.empty((M, n_samples, self.d), device=self.device, dtype=self.dtype)
+        s_chunk = max(1, 2048 // max(M, 1))
+
+        for s_start in range(0, n_samples, s_chunk):
+            s_end = min(s_start + s_chunk, n_samples)
+            k_star = k_all[:, s_start:s_end]  # (M, sc)
+            mu_k = self.means[k_star]  # (M, sc, d)
+            diff_k = mu_01.unsqueeze(1) - mu_k
+
+            if self.cov_type == "isotropic":
+                cov_k = self.covs[k_star].unsqueeze(-1)
+                chosen_mean = mu_k + (cov_k / (cov_k + self._v01)) * diff_k
+                noise = self._post_noise_factor[k_star].unsqueeze(
+                    -1
+                ) * randn_like_with_gen(chosen_mean, gen)
+            elif self.cov_type == "diagonal":
+                cov_k = self.covs[k_star]
+                chosen_mean = mu_k + (cov_k / (cov_k + self._v01)) * diff_k
+                noise = self._post_noise_factor[k_star] * randn_like_with_gen(
+                    chosen_mean, gen
+                )
+            else:
+                sc = s_end - s_start
+                flat_k = k_star.reshape(-1)
+                Q_k = self._cov_eigvecs[flat_k]
+                lam_k = self._cov_eigvals[flat_k]
+                proj = torch.bmm(
+                    Q_k.transpose(-1, -2), diff_k.reshape(M * sc, self.d, 1)
+                ).squeeze(-1)
+                scaled = (lam_k / (lam_k + self._v01)) * proj
+                chosen_mean = mu_k + torch.bmm(Q_k, scaled.unsqueeze(-1)).view(
+                    M, sc, self.d
+                )
+                L_post = self._post_noise_factor[flat_k]
+                z = randn_like_with_gen(chosen_mean, gen).reshape(M * sc, self.d, 1)
+                noise = torch.bmm(L_post, z).view(M, sc, self.d)
+
+            out[:, s_start:s_end] = chosen_mean + noise
+
+        return out
+
+    def _isotropic_conditional_moments_and_sqrt(
+        self, x: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Exact float64 low-rank decomposition of Sigma^*(x) = s_bar(x) I_d + V_u S_u^2 V_u^T
+        for isotropic covariances when K < d, avoiding O(d^3) matrix factorizations and
+        float32 spectral roundoff on small noise variances.
+        """
+        eval_dtype = torch.float64
+        x_in = x.to(device=self.device, dtype=self.dtype)
+        mu_01 = self.ref.mu(x_in, 0.0, 1.0)
+        weights = self._posterior_weights(mu_01, self._v01).to(eval_dtype)
+        mu_01 = mu_01.to(eval_dtype)
+
+        covs = self.covs.to(eval_dtype)
+        means = self.means.to(eval_dtype)
+        v01 = float(self._v01)
+
+        alpha = covs / (covs + v01)  # (K,)
+        s_post = covs * (1.0 - alpha)  # (K,)
+        s_bar = (weights * s_post.unsqueeze(0)).sum(dim=-1)  # (M,)
+
+        one_minus_alpha = 1.0 - alpha
+        mu_true = (weights * one_minus_alpha.unsqueeze(0)) @ means + (
+            weights * alpha.unsqueeze(0)
+        ).sum(
+            dim=-1, keepdim=True
+        ) * mu_01  # (M, d)
+
+        centered_means = one_minus_alpha.unsqueeze(-1) * means  # (K, d)
+        shift = alpha.view(1, self.K, 1) * mu_01.unsqueeze(1) - mu_true.unsqueeze(1)
+        U = torch.sqrt(weights.clamp_min(0.0)).unsqueeze(-1) * (
+            centered_means.unsqueeze(0) + shift
+        )  # (M, K, d)
+
+        _, S_u, Vh_u = torch.linalg.svd(U, full_matrices=False)
+        tr_cov_true = self.d * s_bar + (S_u**2).sum(dim=-1)
+        sqrt_s_bar = torch.sqrt(s_bar.clamp_min(0.0))
+        delta = torch.sqrt(
+            (s_bar.unsqueeze(-1) + S_u**2).clamp_min(0.0)
+        ) - sqrt_s_bar.unsqueeze(
+            -1
+        )  # (M, K)
+
+        return mu_true, tr_cov_true, sqrt_s_bar, delta, Vh_u
+
+    @torch.no_grad()
     def compute_cbw2_uvp(
         self,
         solver_sampler: Callable[[torch.Tensor, int], torch.Tensor],
@@ -569,50 +714,68 @@ class AnalyticSchrodingerBridge:
         """
         Computes the Conditional Bures-Wasserstein Unexplained Variance Percentage:
             cBW_2^2-UVP = 100% / (0.5 * Tr(Cov(nu))) * E_{x ~ mu}[ BW_2^2(hat_pi_x, pi^*_x) ]
-
-        Args:
-            solver_sampler: callable taking (x_batch: [M, d], n_samples: int) -> [M, n_samples, d]
         """
-        y_ref = self.sample_target(n_target_var_samples, gen=gen)
+        eval_dtype = torch.float64
+        y_ref = self.sample_target(n_target_var_samples, gen=gen).to(eval_dtype)
         target_total_var = float(y_ref.var(dim=0, unbiased=True).sum().item())
 
         x_test = self.sample_prior(n_test_x, gen=gen)
         bw2_total = 0.0
-        eff_chunk = min(chunk_size, max(8, 16_384 // self.d))
+        eff_chunk = min(chunk_size, max(4, 16_384 // self.d))
+        denom = max(n_cond_samples - 1, 1)
+        use_low_rank = self.cov_type == "isotropic" and self.K < self.d
 
         for start in range(0, n_test_x, eff_chunk):
             x_chunk = x_test[start : start + eff_chunk]
+            M = x_chunk.shape[0]
 
-            mu_true, cov_true = self.conditional_moments(x_chunk)
             y_hat = solver_sampler(x_chunk, n_cond_samples).to(
-                device=self.device, dtype=self.dtype
+                device=self.device, dtype=eval_dtype
             )  # (M, S, d)
-
             mu_hat = y_hat.mean(dim=1)
-            diff_hat = y_hat - mu_hat.unsqueeze(1)
-            cov_hat = torch.einsum("msd,mse->mde", diff_hat, diff_hat) / max(
-                n_cond_samples - 1, 1
-            )
+            diff_hat = y_hat - mu_hat.unsqueeze(1)  # (M, S, d)
+            tr_cov_hat = (diff_hat**2).sum(dim=(1, 2)) / denom
 
-            mean_sq_err = ((mu_hat - mu_true) ** 2).sum(dim=-1)
+            if use_low_rank:
+                (
+                    mu_true,
+                    tr_cov_true,
+                    sqrt_s_bar,
+                    delta,
+                    Vh_u,
+                ) = self._isotropic_conditional_moments_and_sqrt(x_chunk)
+                mean_sq_err = ((mu_hat - mu_true) ** 2).sum(dim=-1)
 
-            # Cholesky similarity transform: eigvals(L_true^T cov_hat L_true) == eigvals(cov_true^{1/2} cov_hat cov_true^{1/2})
-            L_true, info = torch.linalg.cholesky_ex(cov_true, check_errors=False)
-            if torch.all(info == 0):
-                sandwich = L_true.transpose(-1, -2) @ cov_hat @ L_true
+                proj = torch.bmm(diff_hat, Vh_u.transpose(-1, -2))  # (M, S, K)
+                z_proj = sqrt_s_bar.view(M, 1, 1) * diff_hat + torch.bmm(
+                    proj * delta.unsqueeze(1), Vh_u
+                )  # (M, S, d)
             else:
-                eigvals_t, eigvecs_t = torch.linalg.eigh(cov_true)
-                sqrt_cov_true = (
-                    eigvecs_t * torch.sqrt(eigvals_t.clamp_min(0.0)).unsqueeze(1)
-                ) @ eigvecs_t.transpose(-1, -2)
-                sandwich = sqrt_cov_true @ cov_hat @ sqrt_cov_true
+                mu_true_raw, cov_true_raw = self.conditional_moments(x_chunk)
+                mu_true = mu_true_raw.to(eval_dtype)
+                cov_true = cov_true_raw.to(eval_dtype)
+                tr_cov_true = torch.diagonal(cov_true, dim1=-2, dim2=-1).sum(dim=-1)
+                mean_sq_err = ((mu_hat - mu_true) ** 2).sum(dim=-1)
+
+                L_true, info = torch.linalg.cholesky_ex(cov_true, check_errors=False)
+                if torch.all(info == 0):
+                    z_proj = diff_hat @ L_true  # (M, S, d)
+                else:
+                    eigvals_t, eigvecs_t = torch.linalg.eigh(cov_true)
+                    sqrt_cov_true = (
+                        eigvecs_t * torch.sqrt(eigvals_t.clamp_min(0.0)).unsqueeze(1)
+                    ) @ eigvecs_t.transpose(-1, -2)
+                    z_proj = diff_hat @ sqrt_cov_true
+
+            if n_cond_samples < self.d:
+                sandwich = torch.bmm(z_proj, z_proj.transpose(-1, -2)) / denom
+            else:
+                sandwich = torch.bmm(z_proj.transpose(-1, -2), z_proj) / denom
 
             sandwich = 0.5 * (sandwich + sandwich.transpose(-1, -2))
             cross_eigvals = torch.linalg.eigvalsh(sandwich).clamp_min(0.0)
             trace_term = (
-                torch.diagonal(cov_hat, dim1=-2, dim2=-1).sum(dim=-1)
-                + torch.diagonal(cov_true, dim1=-2, dim2=-1).sum(dim=-1)
-                - 2.0 * torch.sqrt(cross_eigvals).sum(dim=-1)
+                tr_cov_hat + tr_cov_true - 2.0 * torch.sqrt(cross_eigvals).sum(dim=-1)
             )
 
             bw2_total += float((mean_sq_err + trace_term).sum().item())

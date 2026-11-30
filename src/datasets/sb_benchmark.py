@@ -19,8 +19,10 @@ GeometryType = Literal["sphere", "manifold"]
 
 class SBBenchmarkDataset(Dataset):
     """
-    Dataset wrapper around `AnalyticSchrodingerBridge` for standard
-    DataLoader training loops. Generates a fixed finite split of (x, y) ~ pi^*.
+    PyTorch Dataset wrapper around an AnalyticSchrodingerBridge instance.
+
+    Generates a fixed finite split of coupled endpoint pairs (x, y) ~ pi^*
+    for reproducible DataLoader training and evaluation.
     """
 
     def __init__(
@@ -30,6 +32,12 @@ class SBBenchmarkDataset(Dataset):
         seed: int = 0,
         paired: bool = False,
     ) -> None:
+        """
+        Initialize the dataset by drawing n_samples coupled pairs from bridge.
+
+        Sets self.paired to control whether __getitem__ yields unpaired target
+        samples y ~ nu (training) or ground-truth pairs (x, y) ~ pi^* (testing).
+        """
         super().__init__()
         self.bridge = bridge
         self.n_samples = n_samples
@@ -39,28 +47,62 @@ class SBBenchmarkDataset(Dataset):
         self.x, self.y = bridge.sample_joint(n_samples, gen=gen)
 
         self.data = self.y
-        self.mean = np.zeros(bridge.d, dtype=np.float64)
-        self.scale = 1.0
+        self.mean: torch.Tensor = torch.zeros(bridge.d, dtype=torch.float32)
+        self.scale: float = 1.0
 
     # ------------------------------------------------------------------
     # Internal Helpers & Dataset API
     # ------------------------------------------------------------------
     @property
     def stats(self) -> Tuple[np.ndarray, float]:
+        """Return dataset centering and scaling statistics as (mean, scale)."""
         return self.mean, self.scale
 
     def inverse_transform(self, x: torch.Tensor) -> torch.Tensor:
-        return x
+        """Map normalized samples back to original data coordinates."""
+        return x * self.scale + self.mean.to(device=x.device, dtype=x.dtype)
 
     def __len__(self) -> int:
+        """Return the total number of samples in this dataset split."""
         return self.n_samples
 
     def __getitem__(
         self, idx: int
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+        """Fetch sample idx as y ~ nu (unpaired) or (x, y) ~ pi^* (paired)."""
         if self.paired:
             return self.x[idx], self.y[idx]
         return self.y[idx]
+
+    @staticmethod
+    def _reference_marginal_params(
+        ref: ReferenceProcess, prior_std: Optional[float]
+    ) -> Tuple[torch.Tensor, float]:
+        """Compute (marg_mean, marg_var) of X_1 under the prior and reference SDE.
+
+        Propagates the prior distribution (either N(0, prior_std^2 I) or ref's
+        stationary distribution R_0) forward through ref from t=0 to t=1.
+        """
+        a01 = float(ref.A(0.0, 1.0))
+        v01 = float(ref.V(0.0, 1.0))
+        b01_raw = ref.B(0.0, 1.0)
+        b01 = (
+            b01_raw.detach().to(dtype=torch.float32, device="cpu")
+            if isinstance(b01_raw, torch.Tensor)
+            else torch.tensor(float(b01_raw), dtype=torch.float32)
+        )
+
+        if prior_std is None:
+            r0_mean = ref.r0_mean.detach().to(dtype=torch.float32, device="cpu")
+            r0_var = ref.r0_std**2
+        else:
+            r0_mean = torch.zeros((), dtype=torch.float32)
+            r0_var = float(prior_std) ** 2
+
+        marg_mean = a01 * r0_mean + b01
+        marg_var = (a01**2) * r0_var + v01
+
+        return marg_mean, marg_var
 
     # ------------------------------------------------------------------
     # Regime-Specific Constructors
@@ -82,12 +124,11 @@ class SBBenchmarkDataset(Dataset):
         paired: bool = False,
         device: Union[str, torch.device] = "cpu",
     ) -> SBBenchmarkDataset:
-        """
-        Synthetic SB benchmark:
-          - geometry='sphere': K=1 unimodal Gaussian or K>1 spherical GMM.
-          - geometry='manifold': K components arranged along a nonlinear curve
-            (modulated spirograph spiral in d=2; isometrically embedded Fourier
-            manifold in d>2).
+        """Construct a synthetic SB benchmark with spherical or manifold geometry.
+
+        Places n_components Gaussian modes on a sphere ('sphere') or along a
+        spiral / isometrically embedded Fourier knot ('manifold') with radial
+        weight compensation, then wraps the resulting bridge in a dataset split.
         """
         if cov_type == "full" and d > 256:
             raise ValueError(
@@ -96,6 +137,7 @@ class SBBenchmarkDataset(Dataset):
 
         gen = torch.Generator(device="cpu").manual_seed(bridge_seed)
         weights: Optional[torch.Tensor] = None
+        log_weights: Optional[torch.Tensor] = None
 
         if geometry == "sphere":
             if n_components == 1:
@@ -138,17 +180,12 @@ class SBBenchmarkDataset(Dataset):
                 Q_embed, _ = torch.linalg.qr(torch.randn((d, m), generator=gen))
                 means = latent @ Q_embed.T
 
-            # Compensate weights for the Gaussian reference marginal decay exp(-||mu_k||^2 / (2 * sigma_marg^2))
-            r0_var = (
-                float(prior_std) ** 2
-                if prior_std is not None
-                else float(ref.r0_std) ** 2
-            )
-            sigma_marg_sq = (float(ref.A(0.0, 1.0)) ** 2) * r0_var + float(
-                ref.V(0.0, 1.0)
-            )
-            log_w = 0.5 * means.pow(2).sum(dim=-1) / (var + sigma_marg_sq)
+            # Compensate weights for the Gaussian reference marginal decay
+            marg_mean, sigma_marg_sq = cls._reference_marginal_params(ref, prior_std)
+            log_w = 0.5 * (means - marg_mean).pow(2).sum(dim=-1) / (var + sigma_marg_sq)
             weights = torch.softmax(log_w, dim=0)
+            log_weights = torch.log_softmax(log_w.double(), dim=0).to(torch.float32)
+
         else:
             raise ValueError(f"Unknown synthetic geometry: {geometry}")
 
@@ -176,6 +213,7 @@ class SBBenchmarkDataset(Dataset):
             cov_type=cov_type,
             prior_std=prior_std,
             device=device,
+            log_weights=log_weights,
         )
         return cls(bridge=bridge, n_samples=n_samples, seed=seed, paired=paired)
 
@@ -193,8 +231,17 @@ class SBBenchmarkDataset(Dataset):
         bridge_seed: int = 42,
         paired: bool = False,
         device: Union[str, torch.device] = "cpu",
+        dtype: torch.dtype = torch.float64,
+        max_fit_samples: Optional[int] = None,
+        centroid_mode: str = "kmeans",
+        attenuation_correction: bool = True,
     ) -> SBBenchmarkDataset:
-        """Heuristic benchmark fitted to empirical target samples via K-means or GMM."""
+        """Construct an empirical-manifold SB benchmark fitted to target_data.
+
+        Fits a K-component mixture via MiniBatchKMeans or GMM, optionally snaps
+        centroids to real data medoids ('medoid'), adjusts potential weights to
+        compensate for reference Gaussian attenuation, and wraps the exact bridge.
+        """
         if isinstance(target_data, torch.Tensor):
             raw = target_data
         elif hasattr(target_data, "data") and torch.is_floating_point(
@@ -210,6 +257,16 @@ class SBBenchmarkDataset(Dataset):
         flat = raw.detach().cpu().float().reshape(raw.shape[0], -1)
         N, d = flat.shape
 
+        # 1. Optional deterministic subsampling before clustering / medoid lookup
+        if max_fit_samples is not None and N > max_fit_samples:
+            rng = np.random.default_rng(bridge_seed)
+            fit_idx = torch.from_numpy(
+                rng.choice(N, size=max_fit_samples, replace=False)
+            )
+            flat = flat[fit_idx]
+            N = max_fit_samples
+
+        # 2. Fit mixture centers, covariances, and empirical cluster frequencies
         if cov_type == "isotropic":
             km = MiniBatchKMeans(
                 n_clusters=n_components,
@@ -244,34 +301,59 @@ class SBBenchmarkDataset(Dataset):
         else:
             raise ValueError(f"Unknown cov_type: {cov_type}")
 
-        # Cancel Gaussian marginal attenuation N(b_{01}; mu_k, Sigma_k + (V_{01} + A_{01}^2 sigma_0^2) I)
-        # so induced marginal nu preserves the empirical cluster frequencies base_weights.
-        prior_var = (
-            float(prior_std) ** 2 if prior_std is not None else float(ref.r0_std) ** 2
-        )
-        a01 = float(ref.A(0.0, 1.0))
-        b01 = float(ref.B(0.0, 1.0))
-        v01 = float(ref.V(0.0, 1.0))
-        eff_noise_var = v01 + (a01**2) * prior_var
+        # 3. Optionally snap averaged K-means centroids to their nearest real data points
+        if centroid_mode == "medoid":
+            medoid_idx = torch.empty(n_components, dtype=torch.long)
+            for k_start in range(0, n_components, 256):
+                k_end = min(k_start + 256, n_components)
+                dists = torch.cdist(means[k_start:k_end], flat)
+                medoid_idx[k_start:k_end] = dists.argmin(dim=1)
+            means = flat[medoid_idx]
+        elif centroid_mode != "kmeans":
+            raise ValueError(
+                f"Unknown centroid_mode: {centroid_mode!r} (expected 'kmeans' or 'medoid')."
+            )
 
-        diff = means - b01
-        if cov_type == "isotropic":
-            tot_var = covs + eff_noise_var
-            mahal = (diff**2).sum(dim=-1) / tot_var
-            log_det = d * torch.log(tot_var)
-        elif cov_type == "diagonal":
-            tot_var = covs + eff_noise_var
-            mahal = ((diff**2) / tot_var).sum(dim=-1)
-            log_det = torch.log(tot_var).sum(dim=-1)
+        # 4. Potential weight adjustment:
+        #   - True / "marginal":    compensate with marginal variance V_{R_1} (asymptotic nu ~ emp)
+        #   - False / "conditional": compensate with transition variance V_{01} (no norm penalty)
+        #   - "none":               raw empirical frequencies (no Gaussian kernel compensation)
+        marg_mean, eff_noise_var = cls._reference_marginal_params(ref, prior_std)
+
+        if attenuation_correction is True or attenuation_correction == "marginal":
+            noise_var: Optional[float] = eff_noise_var
+        elif attenuation_correction is False or attenuation_correction == "conditional":
+            noise_var = float(ref.V(0.0, 1.0))
+        elif attenuation_correction == "none":
+            noise_var = None
         else:
-            eye = torch.eye(d, dtype=torch.float32).unsqueeze(0)
-            L = torch.linalg.cholesky(covs + eff_noise_var * eye)
-            solved = torch.cholesky_solve(diff.unsqueeze(-1), L).squeeze(-1)
-            mahal = (diff * solved).sum(dim=-1)
-            log_det = 2.0 * torch.diagonal(L, dim1=-2, dim2=-1).log().sum(dim=-1)
+            raise ValueError(
+                f"Unknown attenuation_correction: {attenuation_correction!r}"
+            )
 
-        log_w = torch.log(base_weights) + 0.5 * (mahal + log_det)
+        if noise_var is None:
+            log_w = torch.log(base_weights)
+        else:
+            diff = means - marg_mean
+            if cov_type == "isotropic":
+                tot_var = covs + noise_var
+                mahal = (diff**2).sum(dim=-1) / tot_var
+                log_det = d * torch.log(tot_var)
+            elif cov_type == "diagonal":
+                tot_var = covs + noise_var
+                mahal = ((diff**2) / tot_var).sum(dim=-1)
+                log_det = torch.log(tot_var).sum(dim=-1)
+            else:
+                eye = torch.eye(d, dtype=torch.float32).unsqueeze(0)
+                L = torch.linalg.cholesky(covs + noise_var * eye)
+                solved = torch.cholesky_solve(diff.unsqueeze(-1), L).squeeze(-1)
+                mahal = (diff * solved).sum(dim=-1)
+                log_det = 2.0 * torch.diagonal(L, dim1=-2, dim2=-1).log().sum(dim=-1)
+
+            log_w = torch.log(base_weights) + 0.5 * (mahal + log_det)
+
         weights = torch.softmax(log_w, dim=0)
+        log_weights = torch.log_softmax(log_w.double(), dim=0).to(torch.float32)
 
         bridge = AnalyticSchrodingerBridge(
             ref=ref,
@@ -281,6 +363,7 @@ class SBBenchmarkDataset(Dataset):
             cov_type=cov_type,
             prior_std=prior_std,
             device=device,
+            log_weights=log_weights,
         )
 
         return cls(bridge=bridge, n_samples=n_samples, seed=seed, paired=paired)
