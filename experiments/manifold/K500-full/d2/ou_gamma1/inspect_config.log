@@ -1,0 +1,12 @@
+reference: ou_gamma1
+mode: synthetic
+type: synthetic
+geometry: manifold
+n_components: 500
+cov_type: full
+var: 0.01
+radius: 5.0
+prior_std: 1.0
+centroid_mode: kmeans
+attenuation_correction: true
+bridge_seed: 99

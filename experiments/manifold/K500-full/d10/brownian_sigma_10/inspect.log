@@ -1,0 +1,16 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/manifold/K500-full/d10/brownian_sigma_10
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'synthetic', 'geometry': 'manifold', 'n_components': 500, 'cov_type': 'full', 'var': 0.01, 'radius': 11.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'moons', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-synthetic-K500-d10 (ref=brownian, K=500, d=10, cov=full) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 0.9993 | min= -4.32 | max=  4.58 | mean[:4]=[ 0.003  0.     0.003 -0.008]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d=12.1071 | min= -8.68 | max=  8.99 | mean[:4]=[-0.012  0.044 -0.006  0.006]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0008 | min= -4.18 | max=  4.31 | mean[:4]=[ 0.042  0.001 -0.001  0.024]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d=12.1084 | min= -8.54 | max=  8.91 | mean[:4]=[ 0.107  0.086 -0.042  0.   ]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=25.6%, top-8=100.0%): [1.3e+01, 1.3e+01, 1.3e+01, 1.2e+01, 1.2e+01, 1.2e+01, 1.2e+01, 1.2e+01,
+ 9.2e-03, 8.9e-03]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=496.99 | median=497.24 | [p10, p90]=[495.11, 498.70]
+      (K=500 -> weak conditioning (near-independent coupling))
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.5657% (Wishart ceiling: <1.95%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/manifold/K500-full/d10/brownian_sigma_10/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/manifold/K500-full/d10/brownian_sigma_10/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/manifold/K500-full/d10/brownian_sigma_10/inspect.png

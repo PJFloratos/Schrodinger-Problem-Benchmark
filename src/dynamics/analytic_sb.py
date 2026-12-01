@@ -9,7 +9,7 @@ import math
 from typing import Callable, Literal, Optional, Tuple, Union
 
 import time
-from tqdm.auto import tqdm
+from tqdm import tqdm
 
 
 CovType = Literal["isotropic", "diagonal", "full"]
@@ -122,6 +122,95 @@ class AnalyticSchrodingerBridge:
         self._v01 = float(self.ref.V(0.0, 1.0))
         self._post_cov_param = self._compute_posterior_cov(self._v01)
         self._post_noise_factor = self._compute_posterior_noise_factor()
+
+    @torch.no_grad()
+    def balance_weights(
+        self,
+        n_samples: int = 20_000,
+        n_iters: int = 30,
+        damping: float = 1.0,
+        tol: float = 0.02,
+        chunk_size: int = 2048,
+        gen: Optional[torch.Generator] = None,
+    ) -> torch.Tensor:
+        """
+        Iterative log-space Sinkhorn balancing of component weights w_k so each
+        potential mode receives uniform marginal mass 1/K under X_0 ~ mu.
+        """
+        if self.K <= 1:
+            return self.log_weights
+
+        # Perform calibration in float64 to prevent logsumexp overflow at small V_01
+        eval_dtype = torch.float64
+        x0 = self.sample_prior(n_samples, gen=gen)
+        mu_01 = self.ref.mu(x0, 0.0, 1.0).to(eval_dtype)  # (M, d)
+
+        means = self.means.to(eval_dtype)
+        v01 = float(self._v01)
+        M = mu_01.shape[0]
+        log_lik = torch.empty((M, self.K), device=self.device, dtype=eval_dtype)
+
+        # Unnormalized log-likelihood log N(m_x; mu_k, Sigma_k + V_{01} I_d) -> (M, K)
+        if self.cov_type == "isotropic":
+            tau = (self.covs.to(eval_dtype) + v01).unsqueeze(0)  # (1, K)
+            means_norm_sq = self._means_norm_sq.to(eval_dtype)
+            log_norm = self.d * torch.log(2.0 * math.pi * tau)
+            for start in range(0, M, chunk_size):
+                mx = mu_01[start : start + chunk_size]
+                dist_sq = (
+                    (mx**2).sum(dim=-1, keepdim=True)
+                    - 2.0 * (mx @ means.T)
+                    + means_norm_sq
+                ).clamp_min(0.0)
+                log_lik[start : start + chunk_size] = -0.5 * (log_norm + dist_sq / tau)
+
+        elif self.cov_type == "diagonal":
+            tau = (self.covs.to(eval_dtype) + v01).unsqueeze(0)  # (1, K, d)
+            log_norm = torch.log(2.0 * math.pi * tau).sum(dim=-1)
+            for start in range(0, M, chunk_size):
+                mx = mu_01[start : start + chunk_size]
+                diff_sq = (mx.unsqueeze(1) - means.unsqueeze(0)) ** 2
+                log_lik[start : start + chunk_size] = -0.5 * (
+                    log_norm + (diff_sq / tau).sum(dim=-1)
+                )
+
+        else:  # "full"
+            assert self._cov_eigvals is not None and self._cov_eigvecs is not None
+            tau = (self._cov_eigvals.to(eval_dtype) + v01).unsqueeze(0)  # (1, K, d)
+            eigvecs = self._cov_eigvecs.to(eval_dtype)  # (K, d, d)
+            log_norm = torch.log(2.0 * math.pi * tau).sum(dim=-1)
+            for start in range(0, M, chunk_size):
+                mx = mu_01[start : start + chunk_size]
+                diff = mx.unsqueeze(1) - means.unsqueeze(0)
+                proj = torch.einsum("mkd,kdj->mkj", diff, eigvecs)
+                log_lik[start : start + chunk_size] = -0.5 * (
+                    log_norm + ((proj**2) / tau).sum(dim=-1)
+                )
+
+        lw = self.log_weights.to(eval_dtype).clone()
+        target_log_mass = -math.log(self.K)
+        log_m = math.log(M)
+
+        for _ in tqdm(
+            range(n_iters),
+            ascii=True,
+            desc="Log-space Balancing",
+            leave=False,
+        ):
+            log_post = torch.log_softmax(log_lik + lw.unsqueeze(0), dim=-1)  # (M, K)
+            log_marginal = torch.logsumexp(log_post, dim=0) - log_m  # (K,)
+
+            rel_err = torch.expm1(log_marginal - target_log_mass).abs().max().item()
+            if rel_err < tol:
+                break
+
+            lw = torch.log_softmax(
+                lw + damping * (target_log_mass - log_marginal), dim=0
+            )
+
+        self.log_weights = lw.to(dtype=self.dtype)
+
+        return self.log_weights
 
     def _validate_and_format_covs(self, covs: torch.Tensor) -> torch.Tensor:
         """
@@ -400,7 +489,8 @@ class AnalyticSchrodingerBridge:
         starts = range(0, B, chunk_size)
         starts = tqdm(
             starts,
-            desc="    sample_conditional",
+            ascii=True,
+            desc="Sampling Conditional",
             unit="batch",
             leave=False,
         )

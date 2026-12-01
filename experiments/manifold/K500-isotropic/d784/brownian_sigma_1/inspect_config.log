@@ -1,0 +1,12 @@
+reference: brownian_sigma_1
+mode: synthetic
+type: synthetic
+geometry: manifold
+n_components: 500
+cov_type: isotropic
+var: 0.01
+radius: 98.0
+prior_std: 1.0
+centroid_mode: kmeans
+attenuation_correction: true
+bridge_seed: 99

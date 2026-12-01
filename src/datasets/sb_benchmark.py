@@ -180,11 +180,23 @@ class SBBenchmarkDataset(Dataset):
                 Q_embed, _ = torch.linalg.qr(torch.randn((d, m), generator=gen))
                 means = latent @ Q_embed.T
 
-            # Compensate weights for the Gaussian reference marginal decay
-            marg_mean, sigma_marg_sq = cls._reference_marginal_params(ref, prior_std)
-            log_w = 0.5 * (means - marg_mean).pow(2).sum(dim=-1) / (var + sigma_marg_sq)
-            weights = torch.softmax(log_w, dim=0)
-            log_weights = torch.log_softmax(log_w.double(), dim=0).to(torch.float32)
+            # # Compensate weights for the Gaussian reference marginal decay
+            # marg_mean, sigma_marg_sq = cls._reference_marginal_params(ref, prior_std)
+            # log_w = 0.5 * (means - marg_mean).pow(2).sum(dim=-1) / (var + sigma_marg_sq)
+            # weights = torch.softmax(log_w, dim=0)
+            # log_weights = torch.log_softmax(log_w.double(), dim=0).to(torch.float32)
+
+            # Warm-start log-weights to cancel the exact conditional radial penalty
+            v01 = float(ref.V(0.0, 1.0))
+            b01_raw = ref.B(0.0, 1.0)
+            b01 = (
+                b01_raw.detach().to(dtype=torch.float64, device="cpu")
+                if isinstance(b01_raw, torch.Tensor)
+                else torch.tensor(float(b01_raw), dtype=torch.float64)
+            )
+            log_w = 0.5 * (means.double() - b01).pow(2).sum(dim=-1) / (var + v01)
+            weights = None
+            log_weights = torch.log_softmax(log_w, dim=0)
 
         else:
             raise ValueError(f"Unknown synthetic geometry: {geometry}")
@@ -205,6 +217,9 @@ class SBBenchmarkDataset(Dataset):
         else:
             raise ValueError(f"Unknown cov_type: {cov_type}")
 
+        use_balancing = geometry == "manifold"
+        bridge_dtype = torch.float64 if use_balancing else torch.float32
+
         bridge = AnalyticSchrodingerBridge(
             ref=ref,
             means=means,
@@ -215,6 +230,16 @@ class SBBenchmarkDataset(Dataset):
             device=device,
             log_weights=log_weights,
         )
+
+        if use_balancing:
+            bal_gen = torch.Generator(device=bridge.device).manual_seed(bridge_seed + 1)
+            bridge.balance_weights(
+                n_samples=8_000,
+                n_iters=200,
+                damping=0.5,
+                gen=bal_gen,
+            )
+
         return cls(bridge=bridge, n_samples=n_samples, seed=seed, paired=paired)
 
     @classmethod

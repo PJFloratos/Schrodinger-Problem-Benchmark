@@ -1,0 +1,16 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/manifold/K500-isotropic/d3072/brownian_sigma_1
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'synthetic', 'geometry': 'manifold', 'n_components': 500, 'cov_type': 'isotropic', 'var': 0.01, 'radius': 195.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'moons', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-synthetic-K500-d3072 (ref=brownian, K=500, d=3072, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 1.0002 | min= -5.75 | max=  5.51 | mean[:4]=[-0.    -0.006  0.    -0.   ]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d=12.1463 | min=-15.63 | max= 14.34 | mean[:4]=[ 0.031  0.019  0.017 -0.033]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0005 | min= -5.33 | max=  5.22 | mean[:4]=[-0.023 -0.011  0.019 -0.037]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d=12.1463 | min=-15.63 | max= 14.32 | mean[:4]=[ 0.029 -0.074 -0.062 -0.01 ]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=26.1%, top-8=99.9%): [1.3e+01, 1.3e+01, 1.3e+01, 1.3e+01, 1.2e+01, 1.2e+01, 1.2e+01, 1.2e+01,
+ 5.2e-05, 5.2e-05]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=5.92 | median=5.44 | [p10, p90]=[4.15, 8.16]
+      (K=500 -> nonlinear multi-mode stochastic branching)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.0359% (Wishart ceiling: <36.06%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/manifold/K500-isotropic/d3072/brownian_sigma_1/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/manifold/K500-isotropic/d3072/brownian_sigma_1/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/manifold/K500-isotropic/d3072/brownian_sigma_1/inspect.png

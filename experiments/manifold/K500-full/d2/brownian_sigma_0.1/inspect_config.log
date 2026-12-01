@@ -5,8 +5,8 @@ geometry: manifold
 n_components: 500
 cov_type: full
 var: 0.001
-radius: 6.0
+radius: 5.0
 prior_std: 1.0
 centroid_mode: kmeans
-attenuation_correction: false
+attenuation_correction: true
 bridge_seed: 99

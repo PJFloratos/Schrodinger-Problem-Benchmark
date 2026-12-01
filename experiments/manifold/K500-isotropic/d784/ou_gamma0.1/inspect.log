@@ -1,0 +1,16 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/manifold/K500-isotropic/d784/ou_gamma0.1
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'synthetic', 'geometry': 'manifold', 'n_components': 500, 'cov_type': 'isotropic', 'var': 0.001, 'radius': 98.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'moons', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-synthetic-K500-d784 (ref=ou, K=500, d=784, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 0.9999 | min= -5.75 | max=  5.51 | mean[:4]=[ 3.234e-03 -1.361e-05  2.139e-03 -1.806e-03]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d=12.1193 | min=-15.25 | max= 12.92 | mean[:4]=[ 0.026 -0.028  0.002 -0.022]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0005 | min= -5.04 | max=  5.02 | mean[:4]=[ 0.03  -0.002 -0.003 -0.015]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d=12.1194 | min=-15.20 | max= 12.92 | mean[:4]=[ 0.042 -0.175 -0.007 -0.067]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=25.6%, top-8=100.0%): [1.3e+01, 1.3e+01, 1.3e+01, 1.3e+01, 1.2e+01, 1.2e+01, 1.2e+01, 1.2e+01,
+ 1.6e-05, 1.5e-05]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=3.66 | median=3.37 | [p10, p90]=[2.60, 5.01]
+      (K=500 -> nonlinear multi-mode stochastic branching)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.0131% (Wishart ceiling: <19.14%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/manifold/K500-isotropic/d784/ou_gamma0.1/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/manifold/K500-isotropic/d784/ou_gamma0.1/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/manifold/K500-isotropic/d784/ou_gamma0.1/inspect.png
