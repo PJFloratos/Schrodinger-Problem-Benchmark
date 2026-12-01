@@ -391,4 +391,15 @@ class SBBenchmarkDataset(Dataset):
             log_weights=log_weights,
         )
 
+        if d == 2:
+            bal_gen = torch.Generator(device=bridge.device).manual_seed(bridge_seed + 1)
+            bridge.balance_weights(
+                n_samples=10_000,
+                n_iters=200,
+                damping=0.5,
+                tol=0.01,
+                gen=bal_gen,
+                target_weights=base_weights,
+            )
+
         return cls(bridge=bridge, n_samples=n_samples, seed=seed, paired=paired)

@@ -1,0 +1,15 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/empirical_shifted/moons-K300-isotropic/mu-2.5_-2.5-std2/ou_gamma0.1
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 300, 'cov_type': 'isotropic', 'var': 0.005, 'radius': 5.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'moons', 'normalize': True, 'target_mean': [-2.5, -2.5], 'target_std': 2.0, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-empirical-K300-d2 (ref=ou, K=300, d=2, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 1.0035 | min= -4.10 | max=  4.58 | mean[:4]=[ 0.001 -0.01 ]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d= 9.8553 | min= -7.08 | max=  2.14 | mean[:4]=[-2.417 -2.46 ]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 0.9967 | min= -3.45 | max=  4.18 | mean[:4]=[0.028 0.025]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d= 9.6396 | min= -6.92 | max=  2.16 | mean[:4]=[-2.371 -2.452]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=100.0%): [81.8, 18.2]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=46.01 | median=43.27 | [p10, p90]=[26.22, 70.10]
+      (K=300 -> nonlinear multi-mode stochastic branching)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.0309% (Wishart ceiling: <1.59%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/empirical_shifted/moons-K300-isotropic/mu-2.5_-2.5-std2/ou_gamma0.1/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/empirical_shifted/moons-K300-isotropic/mu-2.5_-2.5-std2/ou_gamma0.1/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/empirical_shifted/moons-K300-isotropic/mu-2.5_-2.5-std2/ou_gamma0.1/inspect.png

@@ -6,17 +6,21 @@ from sklearn.datasets import make_moons, make_swiss_roll
 from sklearn.preprocessing import StandardScaler
 
 import math
-from typing import List, Tuple, Union, Iterable, Optional
+from typing import Tuple, Union, Iterable, Optional
 
 
 class Toy2DDataset(Dataset):
     """
-    2D toy target distribution (pi_1) for Schrödinger-bridge / generative solvers.
+    2D toy target distribution for Schrödinger-bridge / generative solvers.
 
-    Normalization: x_norm = (x_raw - mean) / scale, with ONE scalar `scale`
-    (isotropic, preserves geometry) chosen so E||x_norm||^2 / d = 1, i.e. the
-    data has the same second moment as N(0, I).
-    Pass `stats=(mean, scale)` from a train set to build a val set consistently.
+    Normalization:
+      1. Standardizes raw coordinates via empirical (mu_emp, sigma_emp) so
+         E||x_unit||^2 / d = 1.
+      2. Applies optional affine target shift/scale:
+         x_out = target_mean + target_std * x_unit.
+
+    Both steps are folded into (self.mean, self.scale) so `stats=train.stats`
+    and `inverse_transform()` remain exact for any (target_mean, target_std)
     """
 
     def __init__(
@@ -26,15 +30,26 @@ class Toy2DDataset(Dataset):
         seed: int = 0,
         normalize: Optional[bool] = None,
         stats: Optional[Tuple[Union[np.ndarray, torch.Tensor], float]] = None,
+        target_mean: Optional[Iterable[float]] = None,
+        target_std: Optional[float] = None,
         gaussian_mu: Tuple[float, float] = (5.0, 5.0),
-        # gaussian_var: float = 2.0,
         gaussian_var: float = 0.002,
     ) -> None:
         super().__init__()
 
+        has_custom_target = target_mean is not None or target_std is not None
+        if normalize is False and has_custom_target:
+            raise ValueError(
+                "Cannot specify `target_mean`/`target_std` when `normalize=False`."
+            )
+        if stats is not None and has_custom_target:
+            raise ValueError(
+                "Do not pass `target_mean`/`target_std` alongside `stats`; "
+                "`stats` already encodes the full affine transform."
+            )
+
         rng = np.random.default_rng(seed)
         self.dataset_type = dataset_type
-
         self.n_samples = n_samples
 
         if dataset_type == "moons":
@@ -67,14 +82,40 @@ class Toy2DDataset(Dataset):
         else:
             raise ValueError(f"Unknown dataset type: {dataset_type}")
 
-        self.normalize = bool(normalize)
+        # Resolve target shift and scale (default: zero mean, unit per-dim variance)
+        if target_std is not None:
+            if float(target_std) <= 0.0:
+                raise ValueError(f"`target_std` must be positive, got {target_std}.")
+            t_std = float(target_std)
+        else:
+            t_std = 1.0
+
+        if target_mean is not None:
+            t_mean = torch.as_tensor(list(target_mean), dtype=torch.float32).reshape(-1)
+            if t_mean.numel() != X.shape[1]:
+                raise ValueError(
+                    f"`target_mean` must have length {X.shape[1]}, got {t_mean.numel()}."
+                )
+        else:
+            t_mean = torch.zeros(X.shape[1], dtype=torch.float32)
+
+        # self.normalize = bool(normalize)
+        self.normalize = (
+            bool(normalize)
+            if normalize is not None
+            else (stats is not None or has_custom_target)
+        )
+
         if self.normalize:
             if stats is None:
-                mean_np = X.mean(axis=0)
-                scale = float(
-                    np.sqrt(((X - mean_np) ** 2).sum(axis=1).mean() / X.shape[1])
+                emp_mean_np = X.mean(axis=0)
+                emp_scale = float(
+                    np.sqrt(((X - emp_mean_np) ** 2).sum(axis=1).mean() / X.shape[1])
                 )
-                mean = torch.tensor(mean_np, dtype=torch.float32)
+                emp_mean = torch.tensor(emp_mean_np, dtype=torch.float32)
+
+                scale = emp_scale / t_std
+                mean = emp_mean - scale * t_mean
             else:
                 mean = torch.as_tensor(stats[0], dtype=torch.float32).reshape(-1)
                 scale = float(stats[1])

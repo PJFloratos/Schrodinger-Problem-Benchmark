@@ -1,0 +1,12 @@
+reference: brownian_sigma_0.2
+mode: empirical
+type: moons
+geometry: null
+n_components: 300
+cov_type: isotropic
+var: 0.005
+radius: null
+prior_std: 1.0
+centroid_mode: kmeans
+attenuation_correction: true
+bridge_seed: 99

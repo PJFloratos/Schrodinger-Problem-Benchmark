@@ -1,0 +1,15 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/empirical/d2/swiss_roll-K200-isotropic/ou_gamma5
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 200, 'cov_type': 'isotropic', 'var': 0.005, 'radius': 5.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'swiss_roll', 'normalize': True, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-empirical-K200-d2 (ref=ou, K=200, d=2, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 1.0035 | min= -4.10 | max=  4.58 | mean[:4]=[ 0.001 -0.01 ]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d= 0.9982 | min= -1.98 | max=  2.29 | mean[:4]=[ 0.005 -0.002]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 0.9967 | min= -3.45 | max=  4.18 | mean[:4]=[0.028 0.025]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d= 0.9986 | min= -1.89 | max=  2.20 | mean[:4]=[-0.003  0.051]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=100.0%): [55.4, 44.6]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=191.62 | median=191.63 | [p10, p90]=[191.54, 191.69]
+      (K=200 -> weak conditioning (near-independent coupling))
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.2840% (Wishart ceiling: <1.59%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/empirical/d2/swiss_roll-K200-isotropic/ou_gamma5/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/empirical/d2/swiss_roll-K200-isotropic/ou_gamma5/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/empirical/d2/swiss_roll-K200-isotropic/ou_gamma5/inspect.png

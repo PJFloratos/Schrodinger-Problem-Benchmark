@@ -376,8 +376,16 @@ def plot_2d_diagnostics(
     prior_scale = (
         bridge.prior_std if bridge.prior_std is not None else bridge.ref.r0_std
     )
+    prior_center = (
+        torch.zeros((1, 2), device=bridge.device, dtype=bridge.dtype)
+        if bridge.prior_std is not None
+        else bridge.ref.r0_mean.to(device=bridge.device, dtype=bridge.dtype).reshape(
+            1, -1
+        )
+    )
     anchors = (
-        torch.tensor([[-0.8, 0.8], [0.0, 0.0], [0.8, -0.8]], device=bridge.device)
+        prior_center
+        + torch.tensor([[-0.8, 0.8], [0.0, 0.0], [0.8, -0.8]], device=bridge.device)
         * prior_scale
     )
     mu_cond, cov_cond = bridge.conditional_moments(anchors)

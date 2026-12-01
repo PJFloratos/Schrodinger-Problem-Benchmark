@@ -10,6 +10,7 @@ def text_logger(
     file_level=logging.INFO,
     log_file="run.log",
     mode: str = "a",
+    is_results: bool = False,
 ) -> logging.Logger:
     """Configures the text logger with console and file handlers."""
     logger = logging.getLogger(name)
@@ -19,10 +20,14 @@ def text_logger(
     # Check if the logger already has handlers to prevent adding multiple handlers
     if not logger.handlers:
         # Create the formatter object for the logger
-        file_formatter = logging.Formatter(
-            "%(asctime)s \t %(filename)s \t %(levelname)s \t %(message)s"
-        )
-        stdout_formatter = logging.Formatter("%(levelname)s \t %(message)s")
+        if is_results:
+            file_formatter = logging.Formatter("%(filename)s \t %(message)s")
+            stdout_formatter = logging.Formatter("%(message)s")
+        else:
+            file_formatter = logging.Formatter(
+                "%(asctime)s \t %(filename)s \t %(levelname)s \t %(message)s"
+            )
+            stdout_formatter = logging.Formatter("%(levelname)s \t %(message)s")
 
         # Create the console handler and setting its level
         console_handler = logging.StreamHandler()

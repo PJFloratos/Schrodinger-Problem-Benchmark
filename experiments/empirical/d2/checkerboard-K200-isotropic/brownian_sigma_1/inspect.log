@@ -1,0 +1,15 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/empirical/d2/checkerboard-K200-isotropic/brownian_sigma_1
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 200, 'cov_type': 'isotropic', 'var': 0.002, 'radius': 5.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'kmeans', 'attenuation_correction': True, 'base_dataset': {'type': 'checkerboard', 'normalize': True, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-empirical-K200-d2 (ref=brownian, K=200, d=2, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 1.0035 | min= -4.10 | max=  4.58 | mean[:4]=[ 0.001 -0.01 ]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d= 1.0012 | min= -1.85 | max=  1.82 | mean[:4]=[ 0.004 -0.009]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 0.9967 | min= -3.45 | max=  4.18 | mean[:4]=[0.028 0.025]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d= 0.9915 | min= -1.80 | max=  1.80 | mean[:4]=[ 0.019 -0.003]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=100.0%): [59.4, 40.6]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=129.04 | median=131.64 | [p10, p90]=[79.49, 174.29]
+      (K=200 -> nonlinear multi-mode stochastic branching)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.2122% (Wishart ceiling: <1.59%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/empirical/d2/checkerboard-K200-isotropic/brownian_sigma_1/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/empirical/d2/checkerboard-K200-isotropic/brownian_sigma_1/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/empirical/d2/checkerboard-K200-isotropic/brownian_sigma_1/inspect.png

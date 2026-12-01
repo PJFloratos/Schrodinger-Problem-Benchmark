@@ -24,12 +24,16 @@ def _build_toy2d(
 ) -> Tuple[Toy2DDataset, Toy2DDataset]:
     """Builds train/test 2D synthetic datasets sharing train coordinate statistics."""
     normalize = bool(cfg.dataset.get("normalize", False))
+    target_mean = cfg.dataset.get("target_mean", None)
+    target_std = cfg.dataset.get("target_std", None)
 
     train = Toy2DDataset(
         n_samples=cfg.dataset.train_samples,
         dataset_type=dataset_type,
         seed=cfg.seed,
         normalize=normalize,
+        target_mean=target_mean,
+        target_std=target_std,
     )
     test = Toy2DDataset(
         n_samples=cfg.dataset.test_samples,

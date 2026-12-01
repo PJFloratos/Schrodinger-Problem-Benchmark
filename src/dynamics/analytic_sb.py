@@ -132,10 +132,12 @@ class AnalyticSchrodingerBridge:
         tol: float = 0.02,
         chunk_size: int = 2048,
         gen: Optional[torch.Generator] = None,
+        target_weights: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """
         Iterative log-space Sinkhorn balancing of component weights w_k so each
-        potential mode receives uniform marginal mass 1/K under X_0 ~ mu.
+        potential mode receives target marginal mass (uniform 1/K if
+        `target_weights` is None, or proportional to `target_weights`) under X_0 ~ mu.
         """
         if self.K <= 1:
             return self.log_weights
@@ -188,7 +190,17 @@ class AnalyticSchrodingerBridge:
                 )
 
         lw = self.log_weights.to(eval_dtype).clone()
-        target_log_mass = -math.log(self.K)
+
+        if target_weights is None:
+            target_log_mass: Union[float, torch.Tensor] = -math.log(self.K)
+        else:
+            tw = target_weights.to(device=self.device, dtype=eval_dtype)
+            if tw.shape != (self.K,) or torch.any(tw <= 0):
+                raise ValueError(
+                    "`target_weights` must have shape (K,) with strictly positive entries."
+                )
+            target_log_mass = torch.log_softmax(torch.log(tw), dim=0)
+
         log_m = math.log(M)
 
         for _ in tqdm(
@@ -302,8 +314,8 @@ class AnalyticSchrodingerBridge:
         Uses matrix-free BLAS GEMM quadratic expansions when V_{t1} >= 1e-2 to
         avoid (B, K, d) memory allocation, switching to explicit differences
         near t -> 1 for numerical stability.
-        B = x_query.shape[0]
         """
+        B = x_query.shape[0]
         if isinstance(v_t1, torch.Tensor):
             if v_t1.ndim == 0:
                 min_v = float(v_t1.item())

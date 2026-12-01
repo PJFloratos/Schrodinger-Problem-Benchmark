@@ -22,13 +22,32 @@ def format_ref_params(cfg: DictConfig) -> str:
     return tag
 
 
+def _format_shift_slug(ds_cfg: DictConfig) -> Optional[str]:
+    """Returns '<shift_slug>' when target normalization deviates from (mu=0, std=1)."""
+    if not ds_cfg.get("normalize", False):
+        return None
+
+    target_mean = ds_cfg.get("target_mean", None)
+    target_std = float(ds_cfg.get("target_std", 1.0))
+
+    mu_vals = [float(m) for m in target_mean] if target_mean is not None else [0.0, 0.0]
+
+    if all(m == 0.0 for m in mu_vals) and target_std == 1.0:
+        return None
+
+    mu_str = "_".join(f"{m:g}" for m in mu_vals)
+
+    return f"mu{mu_str}-std{target_std:g}"
+
+
 def format_dataset_slug(cfg: DictConfig) -> Tuple[str, str, str]:
     """Resolves (<stage>, <seg2>, <seg3>) path segments from Hydra config.
 
     Routing rules:
       - Stage 1 (synthetic sphere / gaussian): ('stage1_sphere', <dataset>, <dim>)
       - Stage 2 (synthetic manifold):          ('stage2_manifold', <dataset>, <dim>)
-      - Stage 3 (empirical datasets):          ('stage3_empirical', <dim>, <dataset>)
+      - Stage 3a (empirical default):          ('empirical', <dim>, <dataset>)
+      - Stage 3b (empirical shifted):          ('empirical_shifted', <dataset>)
     """
     d = int(cfg.dataset.input_dim)
     dim_slug = f"d{d}"
@@ -50,8 +69,13 @@ def format_dataset_slug(cfg: DictConfig) -> Tuple[str, str, str]:
             raise ValueError(f"Unknown synthetic geometry: {geom}")
 
         if mode == "empirical":
-            base_type = str(sb_cfg.base_dataset.type).lower()
+            base_cfg = sb_cfg.base_dataset
+            base_type = str(base_cfg.type).lower()
             dataset_slug = f"{base_type}-K{k}-{cov}"
+
+            shift_slug = _format_shift_slug(base_cfg)
+            if shift_slug is not None:
+                return "empirical_shifted", dataset_slug, shift_slug
             return "empirical", dim_slug, dataset_slug
 
         else:
@@ -80,9 +104,10 @@ def _resolve_solver_and_variant(cfg: DictConfig) -> Tuple[str, str]:
 
 def get_ref_dir(cfg: DictConfig, root: Optional[Union[str, Path]] = None) -> Path:
     """Creates and returns the reference-level benchmark directory:
-    - Stage 1 (Sphere):    experiments/sphere/<dataset>/<dim>/<ref_params>/
-    - Stage 2 (Manifold):  experiments/manifold/<dataset>/<dim>/<ref_params>/
-    - Stage 3 (Empirical): experiments/empirical/<dim>/<dataset>/<ref_params>/
+    - Stage 1 (Sphere):            experiments/sphere/<dataset>/<dim>/<ref_params>/
+    - Stage 2 (Manifold):          experiments/manifold/<dataset>/<dim>/<ref_params>/
+    - Stage 3a (Empirical):        experiments/empirical/<dim>/<dataset>/<ref_params>/
+    - Stage 3b (Empirical Shift):  experiments/empirical_shifted/<dataset>/<shift_slug>/<ref_params>/
     """
     base = Path(root if root is not None else cfg.get("experiments_dir", "experiments"))
     stage, seg2, seg3 = format_dataset_slug(cfg)
