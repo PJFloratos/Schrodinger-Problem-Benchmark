@@ -1,4 +1,4 @@
-from src.core.solver import EulerSampler
+from src.dynamics.base_dynamics import BaseDynamics
 from src.utils.seed import derive_seed
 from src.utils import text_logger
 
@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 
 import os
 from omegaconf import DictConfig
-from typing import Dict, Tuple
+from typing import Dict, Tuple, Optional
 
 
 logger = text_logger(__name__)
@@ -62,72 +62,92 @@ def _sample_shape(cfg: DictConfig) -> Tuple[int, ...]:
 
 def _build_experiment_signature(cfg: DictConfig) -> str:
     """Constructs a unified, dynamic filename based on the active experiment parameters."""
-    parts = [f"{cfg.sigma}sig", f"{cfg.epochs}ep"]
-
+    parts = []
     m_type = cfg.model.type
-    if m_type == "sde":
-        parts.append(f"{cfg.model.get('sim_steps', 0)}ss")
-    if m_type in ["flow_m", "minibatch"]:
-        parts.remove(f"{cfg.sigma}sig")
-        parts.append(f"{cfg.model.get('sim_steps', 0)}ss")
-    elif m_type in ["ipf", "imf", "sf2m", "fbsde", "iam"]:
-        parts.append(f"{cfg.model.get('num_iter', 0)}it")
-        parts.append(f"{cfg.model.get('sim_steps', 0)}ss")
+    ref_name = str(cfg.get("reference", "brownian")).lower()
+
+    # 1. Reference measure parameters
+    if ref_name == "brownian":
+        parts.append(f"bm_{cfg.get('sigma', 1.0)}sig")
+    elif ref_name == "ou":
+        parts.append(f"ou_{cfg.get('gamma', 1.0)}gam")
+    elif ref_name == "matched_ou":
+        parts.append(f"mou_{cfg.get('gamma', 1.0)}gam")
+    else:
+        parts.append(ref_name)
+
+    # 2. Training epochs
+    parts.append(f"{cfg.epochs}ep")
+
+    # 3. Solver / model-specific parameters
+    sim_steps = cfg.model.get("sim_steps", cfg.model.get("ula_steps", 0))
+
+    if m_type in ["cgm", "cgm_ot"]:
+        parts.append(f"{sim_steps}ss")
     elif m_type == "sf2m":
         parts.append(f"{cfg.model.get('ot_method', 'minibatch')}")
-        parts.append(f"{cfg.model.get('sim_steps', 0)}ss")
+        parts.append(f"{sim_steps}ss")
+    elif m_type in ["ipf", "imf", "fbsde", "iam"]:
+        parts.append(f"{cfg.model.get('num_iter', 0)}it")
+        parts.append(f"{sim_steps}ss")
     elif m_type == "lightsbm":
         parts.append(f"{cfg.model.get('n_potentials', 0)}p")
-        parts.append(f"{cfg.model.get('sim_steps', 0)}ss")
+        parts.append(f"{sim_steps}ss")
     elif m_type in ["ebm", "scone"]:
         parts.append(f"{cfg.model.get('ula_steps', 0)}ula")
         parts.append(f"{cfg.model.get('ula_step_size', 0)}ss")
     elif m_type == "enot":
-        parts.append(f"{cfg.model.get("inner_iters", 0)}is")
-        parts.append(f"{cfg.model.get("integration_steps", 0)}ss")
+        parts.append(f"{cfg.model.get('inner_iters', 0)}is")
+        parts.append(f"{cfg.model.get('integration_steps', 0)}ss")
 
     return "_".join(parts)
 
 
 @torch.no_grad()
-def _generate(generative_model, cfg, n_samples: int) -> torch.Tensor:
-    """Sample with the same EulerSampler setup (and seed) the Evaluator uses."""
-    sampler = EulerSampler(
-        model_type=generative_model.model_type,
-        steps=cfg.eval_sim_steps,
-        use_amp=cfg.use_amp and cfg.device == "cuda",
-    )
+def _generate(
+    generative_model: torch.nn.Module,
+    dynamics: BaseDynamics,
+    cfg: DictConfig,
+    n_samples: int,
+    dataset: Optional[torch.utils.data.Dataset] = None,
+) -> torch.Tensor:
+    """Samples in reference coordinates via `dynamics.sample` and maps to real space."""
+    device = next(generative_model.parameters()).device
 
     solver_kwargs = {}
-    if cfg.model.type in ["ebm", "scone"]:
-        solver_kwargs = {
-            "sigma": cfg.sigma,
-            "eta_max_infer": cfg.model.get("ula_step_size", 1e-3),
-            "eta_min_infer": cfg.model.get("eta_min_infer", 1e-4),
-            "spatial_clip": cfg.model.get("spatial_clip", 10.0) / (cfg.sigma**2),
-            "ebm_steps": cfg.model.get("ebm_steps", 1000),
-        }
-    elif cfg.model.type == "fbsde":
+    if cfg.model.type == "fbsde":
         solver_kwargs = {
             "r_snr": cfg.model.get("r_snr", 0.16),
             "n_corrector": cfg.model.get("n_corrector", 1),
         }
 
-    # Derive the device dynamically from the model
-    device = next(generative_model.parameters()).device
-
-    return sampler.generate(
+    x_gen = dynamics.generate(
         model=generative_model,
         shape=_sample_shape(cfg),
-        device=cfg.device,
         n_samples=n_samples,
+        device=device,
+        steps=cfg.eval_sim_steps,
+        use_amp=cfg.use_amp and device.type == "cuda",
         init_seed=derive_seed(cfg.eval_seed, "plot_solver_init"),
         step_seed=derive_seed(cfg.eval_seed, "plot_solver_step"),
         **solver_kwargs,
     )
 
+    if dataset is not None and hasattr(dataset, "inverse_transform"):
+        x_gen = dataset.inverse_transform(x_gen)
 
-def generate_and_plot(generative_model, eval_res, cfg, epoch=None, n_samples=None):
+    return x_gen
+
+
+def generate_and_plot(
+    generative_model: torch.nn.Module,
+    dynamics: BaseDynamics,
+    eval_res: Dict[str, float],
+    cfg: DictConfig,
+    dataset: Optional[torch.utils.data.Dataset] = None,
+    epoch: Optional[int] = None,
+    n_samples: Optional[int] = None,
+) -> None:
     """Handles dataset-specific generation and routing to the correct plotter."""
     logger.debug("Simulating trajectories for plot...")
     generative_model.eval()
@@ -143,33 +163,83 @@ def generate_and_plot(generative_model, eval_res, cfg, epoch=None, n_samples=Non
     is_image = "input_channels" in cfg.dataset
 
     if not is_image:
-        if not n_samples:
-            n_samples = cfg.eval_gen_samples
-        x_gen = _generate(generative_model, cfg, n_samples=n_samples)
+        if n_samples is None:
+            n_samples = cfg.get("eval_gen_samples", 2000)
+
+        x_gen = _generate(
+            generative_model, dynamics, cfg, n_samples=n_samples, dataset=dataset
+        )
         x_np = x_gen.detach().cpu().numpy()
 
-        plt.figure(figsize=(8, 8))
-        plt.scatter(x_np[:, 0], x_np[:, 1], s=2, alpha=0.5, color="blue")
-        plt.title(f"{cfg.dataset.name} Generated Distribution (t=1)")
-
-        metrics_text = f"Loss: {eval_res.get('eval_loss', 0):.4f}\nMMD: {eval_res.get('eval_MMD', 0):.6f}\n"
-        plt.text(
-            0.95,
-            0.95,
-            metrics_text,
-            transform=plt.gca().transAxes,
-            fontsize=10,
-            verticalalignment="top",
-            horizontalalignment="right",
-            bbox=dict(boxstyle="round", facecolor="white", alpha=0.8),
+        metrics_text = (
+            f"Loss: {eval_res.get('eval_loss', 0):.4f}\n"
+            f"MMD: {eval_res.get('eval_MMD', 0):.6f}"
         )
 
-        # Save and close the figure
-        plt.savefig(save_path)
-        plt.close()
+        if dataset is not None:
+            n_ref = min(len(dataset), len(x_np))
+            ref_gen = torch.Generator().manual_seed(
+                derive_seed(cfg.eval_seed, "plot_ref_subset")
+            )
+            ref_idx = torch.randperm(len(dataset), generator=ref_gen)[:n_ref]
+
+            if hasattr(dataset, "data") and isinstance(dataset.data, torch.Tensor):
+                x_ref = dataset.data[ref_idx].detach().cpu()
+            else:
+                items = [dataset[int(i)] for i in ref_idx]
+                x_ref = torch.stack(
+                    [it[0] if isinstance(it, (tuple, list)) else it for it in items]
+                ).cpu()
+
+            if hasattr(dataset, "inverse_transform"):
+                x_ref = dataset.inverse_transform(x_ref)
+            x_ref_np = x_ref.numpy()
+
+            fig, axes = plt.subplots(1, 2, figsize=(14, 6.5), sharex=True, sharey=True)
+
+            axes[0].scatter(
+                x_ref_np[:, 0], x_ref_np[:, 1], s=3, alpha=0.55, color="dimgray"
+            )
+            axes[0].set_title(f"{cfg.dataset.name} Target ($\\pi_1$)")
+            axes[0].set_aspect("equal", adjustable="box")
+
+            axes[1].scatter(x_np[:, 0], x_np[:, 1], s=3, alpha=0.55, color="royalblue")
+            axes[1].set_title(f"{cfg.dataset.name} Generated ($t=1$)")
+            axes[1].set_aspect("equal", adjustable="box")
+
+            axes[1].text(
+                0.96,
+                0.96,
+                metrics_text,
+                transform=axes[1].transAxes,
+                fontsize=10,
+                verticalalignment="top",
+                horizontalalignment="right",
+                bbox=dict(boxstyle="round", facecolor="white", alpha=0.85),
+            )
+        else:
+            fig, ax = plt.subplots(figsize=(8, 8))
+            ax.scatter(x_np[:, 0], x_np[:, 1], s=3, alpha=0.55, color="royalblue")
+            ax.set_title(f"{cfg.dataset.name} Generated Distribution ($t=1$)")
+            ax.set_aspect("equal", adjustable="box")
+            ax.text(
+                0.96,
+                0.96,
+                metrics_text,
+                transform=ax.transAxes,
+                fontsize=10,
+                verticalalignment="top",
+                horizontalalignment="right",
+                bbox=dict(boxstyle="round", facecolor="white", alpha=0.85),
+            )
+
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
     else:
         # Standard 8x8 grid for image domains
-        x_gen = _generate(generative_model, cfg, n_samples=64)
+        x_gen = _generate(
+            generative_model, dynamics, cfg, n_samples=64, dataset=dataset
+        )
         plot_samples(
             x_gen,
             eval_res,

@@ -1,6 +1,5 @@
+from src.dynamics.base_dynamics import BaseDynamics
 from src.training.base_trainer import BaseTrainer
-from src.core.dynamics import ConditionalVectorField
-from src.models.components import EMAHelper
 from src.utils.seed import derive_seed
 from src.utils import text_logger, save_model
 
@@ -10,7 +9,6 @@ from torch.utils.data import Dataset, DataLoader, random_split
 
 import time
 from tqdm import tqdm
-from contextlib import contextmanager
 from typing import Callable, Tuple, Dict, Union, Any, Optional
 
 
@@ -25,7 +23,7 @@ class Trainer(BaseTrainer):
         opt: torch.optim.Optimizer,
         metric_logger: Any,
         seed: int,
-        sigma: float = 1.0,
+        dynamics: Optional[BaseDynamics] = None,
         train_prop: float = 0.8,
         grad_clip: Optional[float] = 1.0,
         device: torch.device = torch.device("cpu"),
@@ -40,10 +38,10 @@ class Trainer(BaseTrainer):
             seed=seed,
             device=device,
             metric_logger=metric_logger,
-            sigma=sigma,
             use_amp=use_amp,
         )
 
+        self.dynamics = dynamics
         self.opt = opt
         self.train_prop = train_prop
         self.grad_clip = grad_clip
@@ -87,10 +85,14 @@ class Trainer(BaseTrainer):
     def _process_data_loaders(
         self, dl: DataLoader, epoch: int, model: nn.Module
     ) -> Tuple[float, float]:
+        if self.dynamics is None:
+            raise RuntimeError(
+                f"{self.__class__.__name__} requires `dynamics` to be provided."
+            )
+
         total_loss = torch.tensor(0.0, device=self.device)
         training = model.training
         phase = "train" if training else "valid"
-        model_type = self.model_base.model_type
 
         # All randomness in this pass comes from ONE private generator.
         gen = self.train_gen if training else self.valid_gen
@@ -99,20 +101,6 @@ class Trainer(BaseTrainer):
             z_batch = z_batch.to(
                 self.device, non_blocking=True, memory_format=self.memory_format
             )
-            B = z_batch.shape[0]
-
-            # Sample time uniformly t ~ U[0, 1]. Cap at 0.999 to avoid div by zero.
-            t = torch.rand(B, 1, device=self.device, generator=gen) * 0.999
-
-            # Target Construction via Dynamics
-            x_t, target_u, t_net = ConditionalVectorField.get_interpolant_and_target(
-                model_type=model_type,
-                z_batch=z_batch,
-                t=t,
-                sigma=self.sigma,
-                gen=gen,
-                memory_format=self.memory_format,
-            )
 
             if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
                 torch.compiler.cudagraph_mark_step_begin()
@@ -120,12 +108,11 @@ class Trainer(BaseTrainer):
             with torch.autocast(
                 device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
             ):
-                pred_u = model(x_t, t)
-                loss = ConditionalVectorField.compute_loss(
-                    model_type=model_type,
-                    pred_u=pred_u,
-                    target_u=target_u,
-                    t_net=t_net,
+                loss = self.dynamics.compute_loss(
+                    model=model,
+                    z_batch=z_batch,
+                    gen=gen,
+                    memory_format=self.memory_format,
                 )
 
             if training:

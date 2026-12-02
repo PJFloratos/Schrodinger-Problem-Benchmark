@@ -1,5 +1,7 @@
 from src.core.dynamics import ConditionalVectorField
 from src.core.solver import EulerSampler
+
+from src.dynamics.base_dynamics import BaseDynamics
 from src.models.components import EMAHelper
 from src.utils.seed import derive_seed
 
@@ -22,7 +24,7 @@ class BaseTrainer(ABC):
         seed: int,
         device: torch.device,
         metric_logger: Any,  # e.g., WandB or TensorBoard writer
-        sigma: float = 1.0,
+        dynamics: Optional[BaseDynamics] = None,
         use_amp: bool = True,
     ):
         self.dataset = dataset
@@ -30,7 +32,7 @@ class BaseTrainer(ABC):
         self.seed = seed
         self.device = device
         self.metric_logger = metric_logger
-        self.sigma = sigma
+        self.dynamics = dynamics
 
         # 1. Global channels_last & Hardware Settings
         # Sniff dataset shape safely (handles tuples/lists returned by Dataset)
@@ -83,9 +85,6 @@ class BaseTrainer(ABC):
         """
         # 1. Place Base Model
         model_base = model.to(self.device, memory_format=self.memory_format)
-
-        if self.sigma is not None:
-            model_base.sigma = self.sigma
 
         # 2. Setup EMA
         if use_ema:
@@ -243,98 +242,118 @@ class BaseTrainer(ABC):
             + eps
         )
 
-        # Dynamically enable gradients ONLY for SB-FBSDE (needed for Hutchinson trace)
-        with torch.set_grad_enabled(model_type in ["fbsde", "iam"]):
-
-            # Data Unpacking (Differs based on cache structure)
-            if model_type == "imf":
-                # IMF unpacks Endpoints (X0, X1) and dynamically builds the bridge
-                x0, x1 = self._probe_tensors[0][idx], self._probe_tensors[1][idx]
-                x_t, target, t_net = ConditionalVectorField.get_interpolant_and_target(
-                    model_type="imf",
-                    z_batch=x1,
+        # Delegate to migrated dynamics if available
+        if self.dynamics is not None and hasattr(self.dynamics, "probe_loss"):
+            if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+                torch.compiler.cudagraph_mark_step_begin()
+            with torch.autocast(
+                device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
+            ):
+                loss = self.dynamics.probe_loss(
+                    model=model,
+                    probe_tensors=self._probe_tensors,
+                    idx=idx,
                     t=t,
+                    phase=phase,
                     gen=gen,
-                    x0_batch=x0,
-                    sigma=getattr(self, "sigma", 1.0),
-                    direction=phase,
                     memory_format=self.memory_format,
                 )
-            elif model_type == "ipf":
-                # IPF unpacks the pre-computed Trajectory (X, T, U) directly
-                x_t = self._probe_tensors[0][idx]
-                t_net = self._probe_tensors[1][idx]
-                target = self._probe_tensors[2][idx]
-            elif model_type == "fbsde":
-                # SB-FBSDE unpacks the pre-computed Trajectory (X, T, Z_impt)
-                # We clone x_t so the required gradient graph is fully isolated to this probe
-                x_t = self._probe_tensors[0][idx].clone()
-                t_net = self._probe_tensors[1][idx]
-                target = self._probe_tensors[2][idx]  # Z_impt of the opposite network
-                x_t.requires_grad_(True)
-            elif model_type == "iam":
-                x0, x1 = self._probe_tensors[0][idx], self._probe_tensors[1][idx]
-                x_t = ConditionalVectorField.sample_iam_bridge(
-                    x0=x0,
-                    x1=x1,
-                    t=t,
-                    gen=gen,
-                    sigma=self.sigma,
-                    gamma=self.gamma,
-                    reference=self.reference,
-                    memory_format=self.memory_format,
-                )
+            model.train(was_training)
 
-            else:
-                raise ValueError(
-                    f"Probe loss not implemented for model type: {model_type}"
-                )
+            return float(loss.item())
 
-        # Loss Computation (Shared)
-        if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
-            torch.compiler.cudagraph_mark_step_begin()
-
-        with torch.autocast(
-            device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
-        ):
-            if model_type == "fbsde":
-                # SB-FBSDE custom divergence loss
-                z_opt = model(x_t, t_net)
-                div_gz = ConditionalVectorField.compute_div_gz(
-                    z_opt, x_t, getattr(self, "sigma", 1.0), gen=gen
-                )
-                loss = ConditionalVectorField.compute_sbfbsde_loss(
-                    z_opt, target, div_gz, getattr(self, "h", 1.0)
-                )
-            elif model_type == "iam":
-                with torch.enable_grad():
-                    loss = ConditionalVectorField.compute_iam_loss(
-                        model=model,
-                        x0=x0,
-                        x1=x1,
-                        direction=phase,
-                        sigma=self.sigma,
-                        gamma=self.gamma,
-                        reference=self.reference,
-                        exact_laplacian=self.exact_laplacian,
-                        gen=gen,
-                        create_graph=False,  # Free second-order graph immediately
-                    )
-            else:
-                # Standard matching loss for IPF, IMF, etc.
-                # pred = model(x_t, t_net)
-                pred = model(x_t, t)
-                loss = ConditionalVectorField.compute_loss(
-                    model_type,
-                    pred,
-                    target,
-                    t_net,
-                    sigma=getattr(self, "sigma", 1.0),
-                    h=getattr(self, "h", None),
-                )
-
-        model.train(was_training)
-        return loss.item()
+        # # Dynamically enable gradients ONLY for SB-FBSDE (needed for Hutchinson trace)
+        # with torch.set_grad_enabled(model_type in ["fbsde", "iam"]):
+        #
+        #     # Data Unpacking (Differs based on cache structure)
+        #     if model_type == "imf":
+        #         # IMF unpacks Endpoints (X0, X1) and dynamically builds the bridge
+        #         x0, x1 = self._probe_tensors[0][idx], self._probe_tensors[1][idx]
+        #         x_t, target, t_net = ConditionalVectorField.get_interpolant_and_target(
+        #             model_type="imf",
+        #             z_batch=x1,
+        #             t=t,
+        #             gen=gen,
+        #             x0_batch=x0,
+        #             sigma=getattr(self, "sigma", 1.0),
+        #             direction=phase,
+        #             memory_format=self.memory_format,
+        #         )
+        #     elif model_type == "ipf":
+        #         # IPF unpacks the pre-computed Trajectory (X, T, U) directly
+        #         x_t = self._probe_tensors[0][idx]
+        #         t_net = self._probe_tensors[1][idx]
+        #         target = self._probe_tensors[2][idx]
+        #     elif model_type == "fbsde":
+        #         # SB-FBSDE unpacks the pre-computed Trajectory (X, T, Z_impt)
+        #         # We clone x_t so the required gradient graph is fully isolated to this probe
+        #         x_t = self._probe_tensors[0][idx].clone()
+        #         t_net = self._probe_tensors[1][idx]
+        #         target = self._probe_tensors[2][idx]  # Z_impt of the opposite network
+        #         x_t.requires_grad_(True)
+        #     elif model_type == "iam":
+        #         x0, x1 = self._probe_tensors[0][idx], self._probe_tensors[1][idx]
+        #         x_t = ConditionalVectorField.sample_iam_bridge(
+        #             x0=x0,
+        #             x1=x1,
+        #             t=t,
+        #             gen=gen,
+        #             sigma=self.sigma,
+        #             gamma=self.gamma,
+        #             reference=self.reference,
+        #             memory_format=self.memory_format,
+        #         )
+        #
+        #     else:
+        #         raise ValueError(
+        #             f"Probe loss not implemented for model type: {model_type}"
+        #         )
+        #
+        # # Loss Computation (Shared)
+        # if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+        #     torch.compiler.cudagraph_mark_step_begin()
+        #
+        # with torch.autocast(
+        #     device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
+        # ):
+        #     if model_type == "fbsde":
+        #         # SB-FBSDE custom divergence loss
+        #         z_opt = model(x_t, t_net)
+        #         div_gz = ConditionalVectorField.compute_div_gz(
+        #             z_opt, x_t, getattr(self, "sigma", 1.0), gen=gen
+        #         )
+        #         loss = ConditionalVectorField.compute_sbfbsde_loss(
+        #             z_opt, target, div_gz, getattr(self, "h", 1.0)
+        #         )
+        #     elif model_type == "iam":
+        #         with torch.enable_grad():
+        #             loss = ConditionalVectorField.compute_iam_loss(
+        #                 model=model,
+        #                 x0=x0,
+        #                 x1=x1,
+        #                 direction=phase,
+        #                 sigma=self.sigma,
+        #                 gamma=self.gamma,
+        #                 reference=self.reference,
+        #                 exact_laplacian=self.exact_laplacian,
+        #                 gen=gen,
+        #                 create_graph=False,  # Free second-order graph immediately
+        #             )
+        #     else:
+        #         # Standard matching loss for IPF, IMF, etc.
+        #         # pred = model(x_t, t_net)
+        #         pred = model(x_t, t)
+        #         loss = ConditionalVectorField.compute_loss(
+        #             model_type,
+        #             pred,
+        #             target,
+        #             t_net,
+        #             sigma=getattr(self, "sigma", 1.0),
+        #             h=getattr(self, "h", None),
+        #         )
+        #
+        # model.train(was_training)
+        # return loss.item()
 
     @staticmethod
     def _repeater(dataloader):

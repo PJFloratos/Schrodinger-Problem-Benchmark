@@ -1,5 +1,12 @@
 from src.models import VelocityMLP, EnergyMLP, SimpleUNet, EnergyUNet
 from src.models.components import LightSBM
+from src.dynamics.references import (
+    ReferenceProcess,
+    BrownianReference,
+    OUReference,
+    MatchedOUReference,
+)
+from src.dynamics import BaseDynamics, EBMDynamics, CGMDynamics
 from src.training import (
     Trainer,
     IPFTrainer,
@@ -25,7 +32,7 @@ from torch import optim
 
 import os
 from omegaconf import DictConfig
-from typing import Callable, Any, Dict, Tuple, Optional
+from typing import Callable, Any, Dict, Tuple, Optional, Union
 
 
 class Pipeline:
@@ -60,13 +67,22 @@ class Pipeline:
         self.use_ema = self.cfg.model.get("use_ema", self.cfg.use_ema)
         self.weight_decay = self.cfg.model.get("weight_decay", self.cfg.weight_decay)
 
-        # Safely fetch the dataset scale (fallback to 1.0 for image datasets)
-        self.dataset_scale = getattr(self.train_dataset, "scale", 1.0)
+        # Dataset coordinate map: x_norm = (x_raw - dataset_mean) / dataset_scale
+        self.dataset_normalize = bool(getattr(self.train_dataset, "normalize", False))
+        self.dataset_scale = float(getattr(self.train_dataset, "scale", 1.0))
+        self.dataset_mean = torch.as_tensor(
+            getattr(self.train_dataset, "mean", 0.0), dtype=torch.float32
+        )
 
         # Mapped Sigma: \tilde{\sigma} = \sigma_{raw} / s
         self.normalized_sigma = self.cfg.sigma / self.dataset_scale
 
+        # Raw-space reference process parameters
+        self.sigma = self.cfg.sigma
         self.gamma = self.cfg.gamma
+
+        self.reference = self._build_reference()
+        self.dynamics: Optional[BaseDynamics] = None
 
         self.logger.info(
             f"Physics Scaled: sigma_raw={self.cfg.sigma} -> "
@@ -76,16 +92,7 @@ class Pipeline:
 
         # Extract solver-specific kwargs directly from the config
         solver_kwargs = {}
-        if self.cfg.model.type == "ebm":
-            solver_kwargs = {
-                "sigma": self.normalized_sigma,
-                "gamma": self.gamma,
-                "eta_max_infer": self.cfg.model.get("ula_step_size", 1e-3),
-                "eta_min_infer": self.cfg.model.get("eta_min_infer", 1e-4),
-                "spatial_clip": self.cfg.model.get("spatial_clip", 10.0),
-                "ebm_steps": self.cfg.model.get("ebm_steps", 1000),
-            }
-        elif self.cfg.model.type == "fbsde":
+        if self.cfg.model.type == "fbsde":
             solver_kwargs = {
                 "r_snr": self.cfg.model.get("r_snr", 0.16),
                 "n_corrector": self.cfg.model.get("n_corrector", 1),
@@ -101,6 +108,56 @@ class Pipeline:
             seed=self.cfg.eval_seed,
             solver_kwargs=solver_kwargs,
         )
+
+    def _build_reference(self) -> ReferenceProcess:
+        def __build_brownian() -> BrownianReference:
+            raw_sigma_0 = self.cfg.get("sigma_0", None)
+            if not self.dataset_normalize:
+                sigma = self.sigma
+                mean_0 = torch.zeros_like(self.dataset_mean)
+                sigma_0 = float(raw_sigma_0) if raw_sigma_0 is not None else None
+            else:
+                sigma = self.sigma / self.dataset_scale
+                mean_0 = -self.dataset_mean / self.dataset_scale
+                sigma_0 = (
+                    float(raw_sigma_0) / self.dataset_scale
+                    if raw_sigma_0 is not None
+                    else None
+                )
+            return BrownianReference(
+                sigma=sigma,
+                mean_0=mean_0,
+                sigma_0=sigma_0,
+            )
+
+        def __build_ou() -> Union[OUReference, MatchedOUReference]:
+            if not self.dataset_normalize:
+                return OUReference(gamma=self.gamma)
+
+            # Raw-space N(0, I_d) -> normalized N(-mean / scale, (1 / scale)^2 I_d)
+            return MatchedOUReference(
+                gamma=self.gamma,
+                mean=-self.dataset_mean / self.dataset_scale,
+                std=1.0 / self.dataset_scale,
+            )
+
+        def __build_matched_ou() -> Union[OUReference, MatchedOUReference]:
+            if not self.dataset_normalize:
+                return MatchedOUReference.from_dataset(
+                    dataset=self.train_dataset,
+                    gamma=self.gamma,
+                )
+            return OUReference(gamma=self.gamma)
+
+        ref_name = self.cfg.get("reference", "brownian").lower()
+        if ref_name == "brownian":
+            return __build_brownian()
+        elif ref_name == "ou":
+            return __build_ou()
+        elif ref_name == "matched_ou":
+            return __build_matched_ou()
+
+        raise ValueError(f"Unknown reference process: {ref_name!r}")
 
     def execute(
         self, visualize: bool = True
@@ -119,6 +176,7 @@ class Pipeline:
         # 3. Final Evaluation
         eval_res = self.evaluator.evaluate(
             generative_model,
+            dynamics=self.dynamics,
             log=True,
             use_amp=self.cfg.use_amp,
             num_samples=self.cfg.eval_gen_samples,
@@ -127,7 +185,14 @@ class Pipeline:
 
         # 4. Visualize final generation samples
         if visualize:
-            generate_and_plot(generative_model, eval_res, self.cfg)
+            generate_and_plot(
+                generative_model=generative_model,
+                dynamics=self.dynamics,
+                eval_res=eval_res,
+                cfg=self.cfg,
+                dataset=self.test_dataset,
+                epoch=None,
+            )
 
         return generative_model, eval_res
 
@@ -153,8 +218,10 @@ class Pipeline:
             return self._run_fbsde()
         elif self.cfg.model.type == "iam":
             return self._run_iam()
-        else:
-            return self._run_standard()
+        elif self.cfg.model.type == "cgm":
+            return self._run_cgm(coupling="independent")
+        elif self.cfg.model.type == "cgm_ot":
+            return self._run_cgm(coupling="minibatch")
 
     def _eval_callback(
         self,
@@ -166,6 +233,7 @@ class Pipeline:
 
         eval_res = self.evaluator.evaluate(
             model,
+            dynamics=self.dynamics,
             num_samples=self.cfg.track_gen_samples,
             use_amp=self.cfg.use_amp,
             direction=direction,
@@ -236,21 +304,25 @@ class Pipeline:
 
         return model.to(self.device)
 
-    def _run_standard(self) -> torch.nn.Module:
+    def _run_cgm(
+        self, coupling: str = "independent"
+    ) -> Tuple[torch.nn.Module, Dict[str, float]]:
         model = self._build_model(
-            self.cfg.model.type,
-            "standard_model_init",
+            "sde",
+            f"{self.cfg.model.type}_model_init",
             name=f"{self.cfg.model.type}-model",
         )
-        self.logger.info(f"Standard Model deployed on: {self.device}")
+        self.logger.info(
+            f"CGM ({coupling}) Model deployed on: {self.device} | Reference: {self.reference.name}"
+        )
 
-        # Data-driven initialization
-        if hasattr(model, "init_from_dataset"):
-            self.logger.debug(
-                f"Performing data-driven initialization for {self.cfg.model.type}."
-            )
-            model.init_from_dataset(self.train_dataset)
-            self.logger.debug("Successfully initialized data-driven parameters.")
+        self.dynamics = CGMDynamics(
+            reference=self.reference,
+            coupling=self.cfg.model.get("coupling", coupling),
+            ot_method=self.cfg.model.get("ot_method", "exact"),
+            time_weighting=self.cfg.model.get("time_weighting", "bridge_score"),
+            steps=self.cfg.eval_sim_steps,
+        )
 
         opt = optim.AdamW(
             model.parameters(),
@@ -261,16 +333,16 @@ class Pipeline:
 
         self.trainer = Trainer(
             model=model,
+            dynamics=self.dynamics,
             dataset=self.train_dataset,
             batch_size=self.batch_size,
             opt=opt,
             metric_logger=self.metric_logger,
             seed=self.cfg.seed,
             device=self.device,
-            sigma=self.normalized_sigma,
             grad_clip=self.cfg.grad_clip,
-            use_amp=self.cfg.use_amp,
-            use_ema=self.cfg.use_ema,
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
             use_compile=self.use_compile,
         )
 
@@ -428,6 +500,21 @@ class Pipeline:
         model = self._build_model("ebm", "ebm_model_init", name="ebm_model")
         self.logger.info(f"EBM Model deployed on: {self.device}")
 
+        self.dynamics = EBMDynamics(
+            reference=self.reference,
+            ula_steps=self.cfg.model.get("ula_steps", 30),
+            ula_step_size=self.cfg.model.get("ula_step_size", 5e-3),
+            eta_min=self.cfg.model.get("eta_min", 1e-4),
+            infer_steps=self.cfg.model.get("ebm_steps", 1000),
+            eta_max_infer=self.cfg.model.get(
+                "eta_max_infer", self.cfg.model.get("ula_step_size", 1e-3)
+            ),
+            eta_min_infer=self.cfg.model.get("eta_min_infer", 1e-4),
+            spatial_clip=self.cfg.model.get("spatial_clip", 50.0),
+            l2_reg=self.cfg.model.get("l2_reg", 1e-4),
+            gp_weight=self.cfg.model.get("gp_weight", 0.0),
+        )
+
         opt = optim.AdamW(
             model.parameters(),
             lr=self.learning_rate,
@@ -436,25 +523,19 @@ class Pipeline:
 
         self.trainer = EBMTrainer(
             model=model,
+            dynamics=self.dynamics,
             dataset=self.train_dataset,
             batch_size=self.batch_size,
             opt=opt,
             metric_logger=self.metric_logger,
             seed=self.cfg.seed,
             device=self.device,
-            sigma=self.normalized_sigma,
-            gamma=self.gamma,
-            buffer_size=self.cfg.model.get("buffer_size", 0),
-            gp_weight=self.cfg.model.get("gp_weight", 0),
-            ula_steps=self.cfg.model.get("ula_steps", 30),
-            ula_step_size=self.cfg.model.get("ula_step_size", 5e-3),
-            spatial_clip=self.cfg.model.get("spatial_clip", 50.0),
-            l2_reg=self.cfg.model.get("l2_reg", 1e-4),
+            buffer_size=self.cfg.model.get("buffer_size", 10000),
             cold_start=self.cfg.model.get("cold_start", 0.02),
             grad_clip=self.cfg.grad_clip,
-            use_amp=self.cfg.use_amp,
-            use_ema=self.cfg.use_ema,
-            use_compile=False,  # torch.compile frequently breaks on double autograd
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
+            use_compile=False,
         )
 
         # Configure plotting artifacts for EBM

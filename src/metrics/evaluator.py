@@ -1,5 +1,4 @@
-from src.core.dynamics import ConditionalVectorField
-from src.core.solver import EulerSampler
+from src.dynamics import BaseDynamics
 from src.metrics.distances import (
     get_mmd,
     get_path_consistency_mse,
@@ -17,17 +16,11 @@ from src.utils import text_logger
 import torch
 from torch import nn
 from torch.utils.data import Dataset, DataLoader
-from torchvision.utils import make_grid
-
-import numpy as np
-from scipy.stats import wasserstein_distance
-from scipy.optimize import linear_sum_assignment
 
 import os
-import math
 import time
 from tqdm import tqdm
-from typing import Dict, Optional, Sequence, Union, Tuple, Callable, Any
+from typing import Dict, Optional, Tuple, Callable, Any
 
 
 class Evaluator:
@@ -107,6 +100,7 @@ class Evaluator:
     def evaluate(
         self,
         model: nn.Module,
+        dynamics: Optional[BaseDynamics] = None,
         num_samples: int = None,  # To overwrite the global one
         log: bool = False,
         use_amp: bool = True,
@@ -118,19 +112,21 @@ class Evaluator:
 
         with torch.random.fork_rng(devices=self._rng_devices):
             return self._evaluate(
-                model,
-                num_samples,
-                log,
-                use_amp,
-                direction,
-                epoch,
-                cfg,
-                plot_kwargs,
+                model=model,
+                dynamics=dynamics,
+                num_samples=num_samples,
+                log=log,
+                use_amp=use_amp,
+                direction=direction,
+                epoch=epoch,
+                cfg=cfg,
+                plot_kwargs=plot_kwargs,
             )
 
     def _evaluate(
         self,
         model: nn.Module,
+        dynamics: Optional[BaseDynamics],
         num_samples: Optional[int],
         log: bool,
         use_amp: bool,
@@ -149,14 +145,16 @@ class Evaluator:
         # 2. Validation Loss (if applicable)
         loss = None
         if direction == "b":
-            loss = self._compute_validation_loss(model, direction, use_amp)
+            loss = self._compute_validation_loss(model, dynamics, direction, use_amp)
 
         # 3. Generate Samples
-        sampler = EulerSampler(
-            model_type=model.model_type, steps=self.sde_steps, use_amp=use_amp
-        )
         x_gen, x_ref, gen_time = self._generate_samples(
-            model, sampler, x_true, n_eval, direction
+            model=model,
+            dynamics=dynamics,
+            x_true=x_true,
+            n_eval=n_eval,
+            direction=direction,
+            use_amp=use_amp,
         )
 
         # 4. Compute Metrics
@@ -176,7 +174,7 @@ class Evaluator:
             self._log_results(results)
 
         if epoch and cfg:
-            self._visualize(model, results, x_true, epoch, cfg, plot_kwargs)
+            self._visualize(model, dynamics, results, x_true, epoch, cfg, plot_kwargs)
 
         return results
 
@@ -202,36 +200,132 @@ class Evaluator:
             )
         return n_eval
 
-    def _compute_validation_loss(
-        self, model: nn.Module, direction: str, use_amp: bool
-    ) -> float:
-        """Calculates regression health against straight-line/SDE paths and extracts targets."""
+    # def _compute_validation_loss(
+    #     self, model: nn.Module, direction: str, use_amp: bool
+    # ) -> float:
+    #     """Calculates regression health against straight-line/SDE paths and extracts targets."""
+    #
+    #     # EBM loss requires MCMC and spatial autograd. The EBMTrainer handles this.
+    #     # We bypass it here to prevent inference_mode crashes.
+    #     if model.model_type in ["ebm", "scone", "enot_drift", "fbsde", "iam"]:
+    #         return None
+    #
+    #     gen = self._noise_gen
+    #     # Re-seed on every call: each evaluation sees the exact same (t, noise) draws,
+    #     # so eval_loss only changes when the weights change.
+    #     gen.manual_seed(self._val_seed)
+    #
+    #     # Sniff model attributes safely
+    #     model_type = getattr(model, "model_type", "flow_m")
+    #     sigma = getattr(model, "sigma", 1.0)
+    #     is_sf2m = model_type == "sf2m"
+    #
+    #     # --- IPF Proxy Resolution ---
+    #     # The true IPF loss requires running a full SDE simulation of the opposite network
+    #     # to generate `drift_next`. To avoid massive computational overhead in the Evaluator,
+    #     # we proxy IPF's validation health against the standard independent SDE targets.
+    #     eval_model_type = "sde" if model_type in ["ipf", "fbsde"] else model_type
+    #
+    #     # Define amp_dtype locally based on the device
+    #     amp_dtype = torch.float16 if self.device.type == "cuda" else torch.bfloat16
+    #
+    #     total_loss = 0.0
+    #     with torch.inference_mode():
+    #         for z_batch in tqdm(
+    #             self.dl, ascii=True, desc="    Calculating Loss", leave=False
+    #         ):
+    #             z_batch = z_batch.to(
+    #                 self.device, non_blocking=True, memory_format=self.memory_format
+    #             )
+    #             B = z_batch.shape[0]
+    #
+    #             # Sample time uniformly
+    #             t = torch.rand(B, 1, device=self.device, generator=gen) * 0.999
+    #
+    #             # Generate x0 (noise) for methods that require an explicit start point
+    #             x0_batch = None
+    #             if eval_model_type in ["imf", "sf2m"]:
+    #                 x0_batch = torch.randn(
+    #                     z_batch.shape,
+    #                     device=self.device,
+    #                     dtype=z_batch.dtype,
+    #                     generator=gen,
+    #                 ).contiguous(memory_format=self.memory_format)
+    #
+    #             # IMF relies on x0=Data and x1=Prior for both forward and backward training.
+    #             # Evaluator naturally draws z_batch=Data and generates x0_batch=Prior.
+    #             # We swap them here so the Brownian bridge regression target matches training.
+    #             if eval_model_type == "imf":
+    #                 z_batch, x0_batch = x0_batch, z_batch
+    #
+    #             x_t, target_u, t_net = (
+    #                 ConditionalVectorField.get_interpolant_and_target(
+    #                     model_type=eval_model_type,
+    #                     z_batch=z_batch,
+    #                     t=t,
+    #                     gen=gen,
+    #                     memory_format=self.memory_format,
+    #                     sigma=sigma,
+    #                     direction=direction,
+    #                     x0_batch=x0_batch,
+    #                 )
+    #             )
+    #
+    #             if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+    #                 torch.compiler.cudagraph_mark_step_begin()
+    #
+    #             with torch.autocast(
+    #                 device_type=self.device.type,
+    #                 dtype=amp_dtype,
+    #                 enabled=use_amp,
+    #             ):
+    #                 if is_sf2m:
+    #                     # SF2M wrapper holds both networks; we query them directly
+    #                     v_pred = model.u(x_t, t_net)
+    #                     eps_pred = model.s(x_t, t_net)
+    #                     v_target, eps_target = target_u
+    #
+    #                     loss_v, loss_eps = ConditionalVectorField.compute_sf2m_loss(
+    #                         v_pred, eps_pred, v_target, eps_target
+    #                     )
+    #                     batch_loss = loss_v + loss_eps
+    #                 else:
+    #                     # Standard single-network models (SDE, Flow Matching, Minibatch, IMF)
+    #                     pred_u = model(x_t, t_net)
+    #                     batch_loss = ConditionalVectorField.compute_loss(
+    #                         model_type=eval_model_type,
+    #                         pred_u=pred_u,
+    #                         target_u=target_u,
+    #                         t_net=t_net,
+    #                         sigma=sigma,
+    #                     )
+    #
+    #             total_loss += batch_loss.item()
+    #
+    #     return total_loss / len(self.dl)
 
-        # EBM loss requires MCMC and spatial autograd. The EBMTrainer handles this.
-        # We bypass it here to prevent inference_mode crashes.
-        if model.model_type in ["ebm", "scone", "enot_drift", "fbsde", "iam"]:
+    def _compute_validation_loss(
+        self,
+        model: nn.Module,
+        dynamics: Optional[BaseDynamics],
+        direction: str,
+        use_amp: bool,
+    ) -> Optional[float]:
+        """Calculates validation health via `dynamics.validation_loss` when supported."""
+        amp_dtype = torch.float16 if self.device.type == "cuda" else torch.bfloat16
+
+        if dynamics is None:
+            return None
+
+        # Skip iterating over DataLoader if the solver does not define a validation loss
+        if type(dynamics).validation_loss is BaseDynamics.validation_loss:
             return None
 
         gen = self._noise_gen
-        # Re-seed on every call: each evaluation sees the exact same (t, noise) draws,
-        # so eval_loss only changes when the weights change.
         gen.manual_seed(self._val_seed)
 
-        # Sniff model attributes safely
-        model_type = getattr(model, "model_type", "flow_m")
-        sigma = getattr(model, "sigma", 1.0)
-        is_sf2m = model_type == "sf2m"
-
-        # --- IPF Proxy Resolution ---
-        # The true IPF loss requires running a full SDE simulation of the opposite network
-        # to generate `drift_next`. To avoid massive computational overhead in the Evaluator,
-        # we proxy IPF's validation health against the standard independent SDE targets.
-        eval_model_type = "sde" if model_type in ["ipf", "fbsde"] else model_type
-
-        # Define amp_dtype locally based on the device
-        amp_dtype = torch.float16 if self.device.type == "cuda" else torch.bfloat16
-
         total_loss = 0.0
+        n_batches = 0
         with torch.inference_mode():
             for z_batch in tqdm(
                 self.dl, ascii=True, desc="    Calculating Loss", leave=False
@@ -239,40 +333,6 @@ class Evaluator:
                 z_batch = z_batch.to(
                     self.device, non_blocking=True, memory_format=self.memory_format
                 )
-                B = z_batch.shape[0]
-
-                # Sample time uniformly
-                t = torch.rand(B, 1, device=self.device, generator=gen) * 0.999
-
-                # Generate x0 (noise) for methods that require an explicit start point
-                x0_batch = None
-                if eval_model_type in ["imf", "sf2m"]:
-                    x0_batch = torch.randn(
-                        z_batch.shape,
-                        device=self.device,
-                        dtype=z_batch.dtype,
-                        generator=gen,
-                    ).contiguous(memory_format=self.memory_format)
-
-                # IMF relies on x0=Data and x1=Prior for both forward and backward training.
-                # Evaluator naturally draws z_batch=Data and generates x0_batch=Prior.
-                # We swap them here so the Brownian bridge regression target matches training.
-                if eval_model_type == "imf":
-                    z_batch, x0_batch = x0_batch, z_batch
-
-                x_t, target_u, t_net = (
-                    ConditionalVectorField.get_interpolant_and_target(
-                        model_type=eval_model_type,
-                        z_batch=z_batch,
-                        t=t,
-                        gen=gen,
-                        memory_format=self.memory_format,
-                        sigma=sigma,
-                        direction=direction,
-                        x0_batch=x0_batch,
-                    )
-                )
-
                 if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
                     torch.compiler.cudagraph_mark_step_begin()
 
@@ -281,78 +341,128 @@ class Evaluator:
                     dtype=amp_dtype,
                     enabled=use_amp,
                 ):
-                    if is_sf2m:
-                        # SF2M wrapper holds both networks; we query them directly
-                        v_pred = model.u(x_t, t_net)
-                        eps_pred = model.s(x_t, t_net)
-                        v_target, eps_target = target_u
+                    batch_loss = dynamics.validation_loss(
+                        model=model,
+                        z_batch=z_batch,
+                        gen=gen,
+                        direction=direction,
+                        memory_format=self.memory_format,
+                    )
 
-                        loss_v, loss_eps = ConditionalVectorField.compute_sf2m_loss(
-                            v_pred, eps_pred, v_target, eps_target
-                        )
-                        batch_loss = loss_v + loss_eps
-                    else:
-                        # Standard single-network models (SDE, Flow Matching, Minibatch, IMF)
-                        pred_u = model(x_t, t_net)
-                        batch_loss = ConditionalVectorField.compute_loss(
-                            model_type=eval_model_type,
-                            pred_u=pred_u,
-                            target_u=target_u,
-                            t_net=t_net,
-                            sigma=sigma,
-                        )
+                if batch_loss is None:
+                    return None
 
-                total_loss += batch_loss.item()
+                total_loss += float(batch_loss.item())
+                n_batches += 1
 
-        return total_loss / len(self.dl)
+        return total_loss / max(1, n_batches)
+
+    # def _generate_samples(
+    #     self,
+    #     model: nn.Module,
+    #     sampler: EulerSampler,
+    #     x_true: torch.Tensor,
+    #     n_eval: int,
+    #     direction: str,
+    # ) -> Tuple[torch.Tensor, torch.Tensor, float]:
+    #     """Handles the forward or backward generation chains."""
+    #     gen_start = time.time()
+    #
+    #     kwargs = self.solver_kwargs.copy()
+    #
+    #     if direction == "b":
+    #         # Backward Chain: Prior -> Data
+    #         x_gen = sampler.generate(
+    #             model=model,
+    #             shape=self.data_shape,
+    #             n_samples=n_eval,
+    #             device=self.device,
+    #             init_seed=derive_seed(self.seed, "eval_solver_init"),
+    #             step_seed=derive_seed(self.seed, "eval_solver_step"),
+    #             **kwargs,
+    #         )
+    #         x_ref = x_true[self._ref_perm[:n_eval]]
+    #     else:
+    #         # Forward Chain: Data -> Prior
+    #         x_init = x_true[self._ref_perm[:n_eval]].to(
+    #             self.device, memory_format=self.memory_format
+    #         )
+    #         x_gen = sampler.generate(
+    #             model=model,
+    #             x_init=x_init,
+    #             batch_size=256,
+    #             step_seed=self._forward_sim_seed,
+    #             **kwargs,
+    #         )
+    #         # Re-seed prior target generator for comparison
+    #         self._prior_gen.manual_seed(self._prior_seed)
+    #         x_ref = torch.randn(
+    #             x_gen.shape,
+    #             device=self.device,
+    #             dtype=x_gen.dtype,
+    #             generator=self._prior_gen,
+    #         ).contiguous(memory_format=self.memory_format)
+    #
+    #     gen_time = time.time() - gen_start
+    #     return x_gen, x_ref, gen_time
 
     def _generate_samples(
         self,
         model: nn.Module,
-        sampler: EulerSampler,
+        dynamics: Optional[BaseDynamics],
         x_true: torch.Tensor,
         n_eval: int,
         direction: str,
+        use_amp: bool,
     ) -> Tuple[torch.Tensor, torch.Tensor, float]:
         """Handles the forward or backward generation chains."""
-        gen_start = time.time()
+        if dynamics is None:
+            raise ValueError(
+                "Evaluator._generate_samples requires a `dynamics` instance."
+            )
 
+        gen_start = time.time()
         kwargs = self.solver_kwargs.copy()
 
         if direction == "b":
-            # Backward Chain: Prior -> Data
-            x_gen = sampler.generate(
+            # Backward Chain: Prior R_0 -> Data
+            x_gen = dynamics.generate(
                 model=model,
                 shape=self.data_shape,
                 n_samples=n_eval,
                 device=self.device,
                 init_seed=derive_seed(self.seed, "eval_solver_init"),
                 step_seed=derive_seed(self.seed, "eval_solver_step"),
+                use_amp=use_amp,
+                steps=self.sde_steps,
                 **kwargs,
             )
             x_ref = x_true[self._ref_perm[:n_eval]]
         else:
-            # Forward Chain: Data -> Prior
+            # Forward Chain: Data -> Prior R_0
             x_init = x_true[self._ref_perm[:n_eval]].to(
                 self.device, memory_format=self.memory_format
             )
-            x_gen = sampler.generate(
+            x_gen = dynamics.generate(
                 model=model,
                 x_init=x_init,
                 batch_size=256,
                 step_seed=self._forward_sim_seed,
+                use_amp=use_amp,
+                steps=self.sde_steps,
                 **kwargs,
             )
-            # Re-seed prior target generator for comparison
             self._prior_gen.manual_seed(self._prior_seed)
-            x_ref = torch.randn(
-                x_gen.shape,
+            x_ref = dynamics.sample_prior(
+                batch_size=x_gen.shape[0],
+                shape=self.data_shape,
                 device=self.device,
-                dtype=x_gen.dtype,
-                generator=self._prior_gen,
-            ).contiguous(memory_format=self.memory_format)
+                gen=self._prior_gen,
+                memory_format=self.memory_format,
+            ).to(dtype=x_gen.dtype)
 
         gen_time = time.time() - gen_start
+
         return x_gen, x_ref, gen_time
 
     def _compute_metrics(
@@ -391,6 +501,7 @@ class Evaluator:
     def _visualize(
         self,
         model: nn.Module,  # The wrapper
+        dynamics: Optional[BaseDynamics],
         results: Dict[str, float],
         x_true: torch.Tensor,
         epoch: int,
@@ -399,7 +510,15 @@ class Evaluator:
     ) -> None:
         """Handles metric plotting and landscape visualization for EBM/ENOT."""
         plot_kwargs = plot_kwargs or {}
-        generate_and_plot(model, results, cfg, epoch)
+        if dynamics is not None:
+            generate_and_plot(
+                generative_model=model,
+                dynamics=dynamics,
+                eval_res=results,
+                cfg=cfg,
+                dataset=self.dl.dataset,
+                epoch=epoch,
+            )
 
         if cfg.model.type not in ["ebm", "enot", "scone"]:
             return
@@ -445,29 +564,54 @@ class Evaluator:
         # -------------------------------------------------------------
         # ENOT Visualization
         # -------------------------------------------------------------
+        # elif cfg.model.type == "enot":
+        #     with torch.no_grad():
+        #         x0 = torch.randn_like(real_data) * cfg.sigma
+        #         epsilon = plot_kwargs.get("target_epsilon", cfg.sigma**2)
+        #
+        #         # Instantiate a clean, local solver specifically for the ENOT plot rollout
+        #         sampler = EulerSampler(
+        #             model_type="enot", steps=self.sde_steps, use_amp=True
+        #         )
+        #         xN, _ = sampler.rollout_enot_training(
+        #             model=model,
+        #             x0=x0,
+        #             epsilon=epsilon,
+        #         )
+        #
+        #         save_path = os.path.join(
+        #             cfg.plots_path, f"enot_landscape_epoch_{epoch}.png"
+        #         )
+        #         visualize_enot_landscape(
+        #             model.potential,
+        #             model.drift,
+        #             real_data,
+        #             xN,
+        #             self.device,
+        #             save_path,
+        #         )
         elif cfg.model.type == "enot":
             with torch.no_grad():
-                x0 = torch.randn_like(real_data) * cfg.sigma
-                epsilon = plot_kwargs.get("target_epsilon", cfg.sigma**2)
-
-                # Instantiate a clean, local solver specifically for the ENOT plot rollout
-                sampler = EulerSampler(
-                    model_type="enot", steps=self.sde_steps, use_amp=True
-                )
-                xN, _ = sampler.rollout_enot_training(
-                    model=model,
-                    x0=x0,
-                    epsilon=epsilon,
-                )
-
                 save_path = os.path.join(
                     cfg.plots_path, f"enot_landscape_epoch_{epoch}.png"
                 )
-                visualize_enot_landscape(
-                    model.potential,
-                    model.drift,
-                    real_data,
-                    xN,
-                    self.device,
-                    save_path,
-                )
+                if dynamics is not None:
+                    x0 = dynamics.sample_prior(
+                        batch_size=real_data.shape[0],
+                        shape=tuple(real_data.shape[1:]),
+                        device=self.device,
+                    ).to(dtype=real_data.dtype)
+                    xN, _ = dynamics.rollout(
+                        model=model,
+                        x0=x0,
+                        steps=self.sde_steps,
+                    )
+
+                    visualize_enot_landscape(
+                        model.potential,
+                        model.drift,
+                        real_data,
+                        xN,
+                        self.device,
+                        save_path,
+                    )
