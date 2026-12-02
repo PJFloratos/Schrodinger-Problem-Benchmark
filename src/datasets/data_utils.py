@@ -82,12 +82,8 @@ def _build_mnist_pca(
 
     data_dir = str(cfg.dataset.get("data_dir", "./data"))
 
-    train = MNISTPCADataset(
-        data_dir=data_dir, image_size=image_size, n_components=n_components, train=True
-    )
-    test = MNISTPCADataset(
-        data_dir=data_dir, image_size=image_size, n_components=n_components, train=False
-    )
+    train = MNISTPCADataset(data_dir=data_dir, n_components=n_components, train=True)
+    test = MNISTPCADataset(data_dir=data_dir, n_components=n_components, train=False)
 
     if isinstance(ref, MatchedOUReference):
         ref.fit(train, per_channel=False, flatten_mean=True)
