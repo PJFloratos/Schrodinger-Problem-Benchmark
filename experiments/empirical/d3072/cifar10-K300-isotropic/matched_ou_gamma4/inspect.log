@@ -1,0 +1,15 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/empirical/d3072/cifar10-K300-isotropic/matched_ou_gamma4
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 300, 'cov_type': 'isotropic', 'var': 0.0005, 'radius': 5.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'medoid', 'attenuation_correction': False, 'base_dataset': {'type': 'cifar10', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-empirical-K300-d3072 (ref=matched_ou, K=300, d=3072, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 1.0002 | min= -5.75 | max=  5.51 | mean[:4]=[-0.    -0.006  0.    -0.   ]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d= 0.2307 | min= -1.09 | max=  1.10 | mean[:4]=[0.065 0.07  0.087 0.094]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0005 | min= -5.33 | max=  5.22 | mean[:4]=[-0.023 -0.011  0.019 -0.037]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d= 0.2270 | min= -1.07 | max=  1.10 | mean[:4]=[0.064 0.072 0.089 0.098]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=70.7%, top-8=87.0%): [57.7, 13. ,  6.7,  2.9,  2.2,  1.8,  1.5,  1.3,  1.1,  0.7]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=101.07 | median=102.43 | [p10, p90]=[37.44, 160.70]
+      (K=300 -> nonlinear multi-mode stochastic branching)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.4377% (Wishart ceiling: <36.06%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/empirical/d3072/cifar10-K300-isotropic/matched_ou_gamma4/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/empirical/d3072/cifar10-K300-isotropic/matched_ou_gamma4/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/empirical/d3072/cifar10-K300-isotropic/matched_ou_gamma4/inspect.png

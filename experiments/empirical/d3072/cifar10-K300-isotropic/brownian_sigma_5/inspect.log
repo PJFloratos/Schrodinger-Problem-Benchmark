@@ -1,0 +1,15 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/empirical/d3072/cifar10-K300-isotropic/brownian_sigma_5
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 300, 'cov_type': 'isotropic', 'var': 0.0005, 'radius': 5.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'medoid', 'attenuation_correction': False, 'base_dataset': {'type': 'cifar10', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-empirical-K300-d3072 (ref=brownian, K=300, d=3072, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 1.0002 | min= -5.75 | max=  5.51 | mean[:4]=[-0.    -0.006  0.    -0.   ]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d= 0.1782 | min= -1.09 | max=  1.10 | mean[:4]=[0.03  0.037 0.054 0.061]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0005 | min= -5.33 | max=  5.22 | mean[:4]=[-0.023 -0.011  0.019 -0.037]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d= 0.1767 | min= -1.08 | max=  1.09 | mean[:4]=[0.016 0.025 0.042 0.048]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=67.7%, top-8=85.1%): [54. , 13.8,  6.7,  3.8,  2.3,  1.7,  1.6,  1.2,  1.1,  0.7]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=178.71 | median=186.86 | [p10, p90]=[131.98, 212.37]
+      (K=300 -> nonlinear multi-mode stochastic branching)
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 0.5986% (Wishart ceiling: <36.06%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/empirical/d3072/cifar10-K300-isotropic/brownian_sigma_5/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/empirical/d3072/cifar10-K300-isotropic/brownian_sigma_5/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/empirical/d3072/cifar10-K300-isotropic/brownian_sigma_5/inspect.png

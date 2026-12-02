@@ -1,0 +1,15 @@
+inspect_sb_benchmark.py 	 Benchmark Directory: experiments/empirical/d784/mnist-K300-isotropic/brownian_sigma_5
+inspect_sb_benchmark.py 	 SB Config: {'mode': 'empirical', 'geometry': 'manifold', 'n_components': 300, 'cov_type': 'isotropic', 'var': 0.0005, 'radius': 5.0, 'prior_std': 1.0, 'bridge_seed': 99, 'centroid_mode': 'medoid', 'attenuation_correction': False, 'base_dataset': {'type': 'mnist', 'normalize': False, 'train_samples': 20000, 'test_samples': 2000}}
+inspect_sb_benchmark.py 	 === Inspecting SB-empirical-K300-d784 (ref=brownian, K=300, d=784, cov=isotropic) ===
+inspect_sb_benchmark.py 	   train.x    | n= 50000 | E[|x|^2]/d= 0.9999 | min= -5.75 | max=  5.51 | mean[:4]=[ 3.234e-03 -1.361e-05  2.139e-03 -1.806e-03]
+inspect_sb_benchmark.py 	   train.y    | n= 50000 | E[|x|^2]/d= 0.1064 | min= -0.12 | max=  1.10 | mean[:4]=[-6.799e-05 -4.568e-05 -8.851e-05  8.875e-06]
+inspect_sb_benchmark.py 	   test.x     | n=  3000 | E[|x|^2]/d= 1.0005 | min= -5.04 | max=  5.02 | mean[:4]=[ 0.03  -0.002 -0.003 -0.015]
+inspect_sb_benchmark.py 	   test.y     | n=  3000 | E[|x|^2]/d= 0.1054 | min= -0.11 | max=  1.11 | mean[:4]=[-0. -0.  0. -0.]
+inspect_sb_benchmark.py 	   PCA Spectrum (top-2=19.0%, top-8=49.4%): [10.6,  8.4,  7.2,  6.4,  5.5,  4.6,  3.4,  3.3,  2.9,  2.5]%
+inspect_sb_benchmark.py 	   Posterior K_eff(x): mean=268.43 | median=269.16 | [p10, p90]=[260.85, 275.25]
+      (K=300 -> weak conditioning (near-independent coupling))
+inspect_sb_benchmark.py 	   Oracle Self-Check cBW_2^2-UVP: 2.1017% (Wishart ceiling: <19.14%)
+inspect_sb_benchmark.py 	 All assertions passed.
+inspect_sb_benchmark.py 	 Saved config snapshot -> experiments/empirical/d784/mnist-K300-isotropic/brownian_sigma_5/inspect_config.log
+inspect_sb_benchmark.py 	 Saved inspection log  -> experiments/empirical/d784/mnist-K300-isotropic/brownian_sigma_5/inspect.log
+inspect_sb_benchmark.py 	 Saved diagnostic plot -> experiments/empirical/d784/mnist-K300-isotropic/brownian_sigma_5/inspect.png

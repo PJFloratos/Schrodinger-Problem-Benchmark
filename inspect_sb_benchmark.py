@@ -469,27 +469,154 @@ def plot_highd_diagnostics(
 
     if img_shape is not None:
         is_neg_one_to_one = float(means.min()) < -0.1
+        dev, dt = bridge.device, bridge.dtype
+        plot_gen = torch.Generator(device=dev).manual_seed(0)
 
         def to_img(flat: torch.Tensor) -> torch.Tensor:
-            imgs = flat.view(-1, *img_shape)
+            imgs = flat.detach().cpu().float().view(-1, *img_shape)
             if is_neg_one_to_one:
                 imgs = (imgs + 1.0) / 2.0
             return imgs.clamp(0.0, 1.0)
 
-        fig, axes = plt.subplots(1, 3, figsize=(15, 5))
-        panels = [
-            (r"Prior $X_0$", to_img(x0[:64])),
-            (r"Target Marginal $X_1 \sim \nu$", to_img(x1[:64])),
-            (f"GMM Centroids (first {min(64, bridge.K)})", to_img(means[:64])),
-        ]
-        for ax, (title, imgs) in zip(axes, panels):
-            grid = make_grid(imgs, nrow=8, pad_value=0.5).permute(1, 2, 0).numpy()
-            ax.imshow(grid)
-            ax.axis("off")
-            ax.set_title(title)
+        n_eval = min(2000, x0.shape[0])
+        x0_dev = x0[:n_eval].to(device=dev, dtype=dt)
+        x1_dev = x1[:n_eval].to(device=dev, dtype=dt)
 
-        fig.suptitle(f"{cfg.dataset.name} | ref={bridge.ref.name} | K={bridge.K}")
-        fig.tight_layout()
+        # 1. Marginal component mass & posterior K_eff(x_0)
+        mu_01 = bridge.ref.mu(x0_dev, 0.0, 1.0)
+        marg_probs = (
+            bridge._posterior_weights(mu_01, bridge.ref.V(0.0, 1.0)).mean(dim=0).cpu()
+        )
+        active_modes = int((marg_probs > 0.1 / bridge.K).sum().item())
+        k_eff_vals = bridge.effective_num_modes(x0_dev).cpu()
+
+        # 2. Exact Bridge Paths: 8 trajectories x 8 time steps (8x8 grid)
+        t_grid = torch.linspace(0.0, 1.0, steps=8).tolist()
+        n_traj = 8
+        traj_states = [
+            (
+                x0_dev[:n_traj]
+                if t == 0.0
+                else (
+                    x1_dev[:n_traj]
+                    if t == 1.0
+                    else bridge.sample_bridge_trajectory(
+                        x0_dev[:n_traj], x1_dev[:n_traj], t, gen=plot_gen
+                    )
+                )
+            )
+            for t in t_grid
+        ]
+        traj_grid = to_img(torch.stack(traj_states, dim=1).reshape(-1, bridge.d))
+
+        # 3. Stratified Conditional Branching: 8 seeds (low -> high K_eff) x 8 draws (8x8 grid)
+        sorted_idx = torch.argsort(k_eff_vals)
+        seed_idx = sorted_idx[torch.linspace(0, n_eval - 1, steps=8).long()]
+        seed_keff = k_eff_vals[seed_idx].tolist()
+        cond_draws = bridge.sample_conditional_batch(
+            x0_dev[seed_idx], n_samples=8, gen=plot_gen
+        )
+        cond_grid = to_img(cond_draws.reshape(-1, bridge.d))
+
+        # Pixel centers for row/column labels on 8x8 grids
+        _, h, w = img_shape
+        pad = 2
+        col_centers = [pad + c * (w + pad) + w / 2.0 for c in range(8)]
+        row_centers = [pad + r * (h + pad) + h / 2.0 for r in range(8)]
+
+        # 4. Assemble 3-top / 2-bottom figure with compact bottom diagnostics
+        fig = plt.figure(figsize=(16, 7.8))
+        gs = fig.add_gridspec(2, 3, height_ratios=[1.95, 1.0], wspace=0.28, hspace=0.32)
+
+        # Top-Left: Target Marginal X_1
+        ax1 = fig.add_subplot(gs[0, 0])
+        ax1.imshow(
+            make_grid(to_img(x1[:64]), nrow=8, pad_value=0.5).permute(1, 2, 0).numpy()
+        )
+        ax1.set_xticks([])
+        ax1.set_yticks([])
+        ax1.set_title(r"1. Target Marginal $X_1 \sim \nu$")
+
+        # Top-Center: Exact Bridge Paths X_t
+        ax2 = fig.add_subplot(gs[0, 1])
+        ax2.imshow(make_grid(traj_grid, nrow=8, pad_value=0.5).permute(1, 2, 0).numpy())
+        ax2.set_xticks(col_centers)
+        ax2.set_xticklabels([f"{t:.2f}" for t in t_grid], fontsize=8)
+        ax2.set_yticks([])
+        ax2.set_xlabel("Time $t$")
+        ax2.set_title(r"2. Exact Bridge Paths $X_t \sim P^*_{t \mid 0,1}$")
+
+        # Top-Right: Conditional Branching pi*(. | x_0)
+        ax3 = fig.add_subplot(gs[0, 2])
+        ax3.imshow(make_grid(cond_grid, nrow=8, pad_value=0.5).permute(1, 2, 0).numpy())
+        ax3.set_xticks([])
+        ax3.set_yticks(row_centers)
+        ax3.set_yticklabels([f"{v:.1f}" for v in seed_keff], fontsize=8)
+        ax3.set_ylabel(r"Seed $K_{\mathrm{eff}}(x_0)$  (low $\rightarrow$ high)")
+        ax3.set_xlabel("8 Independent Draws per Prior Seed $x_0$")
+        ax3.set_title(r"3. Conditional Branching $\pi^*(\cdot \mid x_0)$")
+
+        # Bottom Row: 2 compact equal-width plots
+        bot_gs = gs[1, :].subgridspec(1, 2, wspace=0.20)
+
+        # Bottom-Left: Component Marginal Mass
+        ax4 = fig.add_subplot(bot_gs[0])
+        sorted_p = torch.sort(marg_probs, descending=True).values.numpy()
+        ax4.plot(range(1, bridge.K + 1), sorted_p, lw=1.6, label=r"Empirical $p_k$")
+        ax4.axhline(
+            1.0 / bridge.K,
+            color="crimson",
+            ls="--",
+            lw=1.1,
+            label=f"Uniform 1/{bridge.K}",
+        )
+        ax4.text(
+            0.97,
+            0.88,
+            f"Active modes: {active_modes} / {bridge.K}",
+            transform=ax4.transAxes,
+            ha="right",
+            va="top",
+            fontsize=8.5,
+            bbox=dict(
+                boxstyle="round,pad=0.25", facecolor="whitesmoke", edgecolor="lightgray"
+            ),
+        )
+        ax4.set_yscale("log")
+        ax4.set_xlabel("Sorted Component Rank $k$")
+        ax4.set_ylabel("Marginal Mass")
+        ax4.set_title(r"4. Component Marginal Selection Mass $p_k$")
+        ax4.legend(frameon=False, loc="lower left", fontsize=8.5)
+        ax4.grid(alpha=0.25)
+
+        # Bottom-Right: Posterior Branching Distribution K_eff(x_0)
+        ax5 = fig.add_subplot(bot_gs[1])
+        ax5.hist(k_eff_vals.numpy(), bins=30, color="steelblue", edgecolor="white")
+        mean_keff = float(k_eff_vals.mean())
+        med_keff = float(k_eff_vals.median())
+        ax5.axvline(
+            mean_keff,
+            color="darkorange",
+            ls="--",
+            lw=1.6,
+            label=f"Mean = {mean_keff:.2f}",
+        )
+        ax5.axvline(
+            med_keff, color="crimson", ls=":", lw=1.6, label=f"Median = {med_keff:.2f}"
+        )
+        ax5.set_xlabel(
+            r"Effective Modes $K_{\mathrm{eff}}(x_0)$  (1 = 1-to-1 OT, >1 = Multi-Mode)"
+        )
+        ax5.set_ylabel("Prior Samples")
+        ax5.set_title(r"5. Posterior Branching Distribution $K_{\mathrm{eff}}(x_0)$")
+        ax5.legend(frameon=False, fontsize=8.5)
+        ax5.grid(alpha=0.25)
+
+        fig.suptitle(
+            f"{cfg.dataset.name} | ref={bridge.ref.name} | K={bridge.K} | d={bridge.d}",
+            fontsize=13,
+            y=0.97,
+        )
         fig.savefig(save_path, bbox_inches="tight", dpi=150)
         plt.close(fig)
         return
