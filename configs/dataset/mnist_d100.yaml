@@ -1,8 +1,0 @@
-# configs/dataset/mnist_d100.yaml
-name: "MNISTd100"
-type: "mnist_pca"
-
-input_dim: 100
-n_components: 100
-data_dir: "./data"
-batch_size: 256

@@ -1,0 +1,7 @@
+name: "MNIST_PCA"
+type: "mnist_pca"
+
+input_channels: 1
+image_size: 12   # 12x12 = 144 PCs (divisible by 4; use 8 for d=64)
+data_dir: "./data"
+batch_size: 256

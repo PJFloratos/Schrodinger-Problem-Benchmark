@@ -19,11 +19,7 @@ from src.training import (
     IAMTrainer,
 )
 from src.metrics import Evaluator
-from src.metrics.plot import (
-    generate_and_plot,
-    visualize_energy_landscape,
-    visualize_enot_landscape,
-)
+from src.metrics.plot import generate_and_plot
 from src.utils import text_logger
 from src.utils.seed import derive_seed
 
@@ -32,7 +28,7 @@ from torch import optim
 
 import os
 from omegaconf import DictConfig
-from typing import Callable, Any, Dict, Tuple, Optional, Union
+from typing import Any, Dict, Tuple, Optional, Union
 
 
 class Pipeline:
@@ -246,13 +242,16 @@ class Pipeline:
 
     def _get_model_class_and_kwargs(self, model_type: str):
         """Resolves the base architecture based on the dataset config."""
-        # Safely resolve the flattened dimension for models that require a 1D state space
-        if "input_dim" in self.cfg.dataset:
-            flat_dim = self.cfg.dataset.input_dim
+        dataset_type = str(self.cfg.dataset.type).lower()
+        is_image = dataset_type in ("mnist", "cifar10", "mnist_pca")
+        is_energy = model_type in ("ebm", "scone", "enot_potential")
+
+        if is_image:
+            channels = int(self.cfg.dataset.input_channels)
+            image_size = int(self.cfg.dataset.image_size)
+            flat_dim = channels * (image_size**2)
         else:
-            flat_dim = self.cfg.dataset.input_channels * (
-                self.cfg.dataset.image_size**2
-            )
+            flat_dim = int(self.cfg.dataset.input_dim)
 
         if model_type == "lightsbm":
             return LightSBM, {
@@ -261,27 +260,18 @@ class Pipeline:
                 "epsilon": self.normalized_sigma**2,
             }
 
-        if "input_dim" in self.cfg.dataset:
-            # SCONE, EBM, and ENOT's Dual Potential require a scalar Energy/Potential architecture
-            if model_type in ["ebm", "scone", "enot_potential"]:
-                model_cls = EnergyMLP
-            else:
-                model_cls = VelocityMLP
-
+        if is_image:
+            model_cls = EnergyUNet if is_energy else SimpleUNet
             return model_cls, {
-                "d": flat_dim,
-                "hidden": self.cfg.hidden_dim,
-                "time_dim": self.cfg.time_dim,
+                "channels": channels,
+                "image_size": image_size,
             }
 
-        if model_type in ["ebm", "scone", "enot_potential"]:
-            model_cls = EnergyUNet
-        else:
-            model_cls = SimpleUNet
-
+        model_cls = EnergyMLP if is_energy else VelocityMLP
         return model_cls, {
-            "channels": self.cfg.dataset.input_channels,
-            "image_size": self.cfg.dataset.image_size,
+            "d": flat_dim,
+            "hidden": int(self.cfg.dataset.get("hidden_dim", self.cfg.hidden_dim)),
+            "time_dim": int(self.cfg.dataset.get("time_dim", self.cfg.time_dim)),
         }
 
     def _build_model(self, model_type: str, context: str, name: str) -> torch.nn.Module:
