@@ -15,11 +15,30 @@ from typing import Dict, Tuple, Optional
 logger = text_logger(__name__)
 
 
+def _unwrap_dataset(
+    dataset: Optional[torch.utils.data.Dataset],
+) -> Optional[torch.utils.data.Dataset]:
+    """Unwraps torch.utils.data.Subset wrappers to access underlying dataset hooks."""
+    while dataset is not None and hasattr(dataset, "dataset"):
+        dataset = dataset.dataset
+
+    return dataset
+
+
 def plot_samples(
-    x_gen: torch.Tensor, metrics: Dict[str, float], path: str, title: str, nrow: int = 8
+    x_gen: torch.Tensor,
+    metrics: Dict[str, float],
+    path: str,
+    title: str,
+    nrow: int = 8,
+    zero_one_range: bool = False,
 ) -> None:
     """Save a large grid of generated images with evaluation metrics as a caption."""
-    imgs = ((x_gen.detach().cpu() + 1) / 2).clamp(0, 1)
+    imgs = x_gen.detach().cpu()
+    if not zero_one_range:
+        imgs = (imgs + 1) / 2
+    imgs = imgs.clamp(0, 1)
+
     grid = make_grid(imgs, nrow=nrow, padding=2, pad_value=1.0)[0]
 
     fig, ax = plt.subplots(figsize=(10, 10.5))
@@ -133,8 +152,12 @@ def _generate(
         **solver_kwargs,
     )
 
-    if dataset is not None and hasattr(dataset, "inverse_transform"):
-        x_gen = dataset.inverse_transform(x_gen)
+    base_ds = _unwrap_dataset(dataset)
+    if base_ds is not None:
+        if hasattr(base_ds, "inverse_transform"):
+            x_gen = base_ds.inverse_transform(x_gen)
+        if hasattr(base_ds, "to_images"):
+            x_gen = base_ds.to_images(x_gen)
 
     return x_gen
 
@@ -240,11 +263,17 @@ def generate_and_plot(
         x_gen = _generate(
             generative_model, dynamics, cfg, n_samples=64, dataset=dataset
         )
+        base_ds = _unwrap_dataset(dataset)
+        is_zero_one = (base_ds is not None and hasattr(base_ds, "to_images")) or str(
+            cfg.dataset.type
+        ).lower() in ("mnist", "mnist_pca")
+
         plot_samples(
             x_gen,
             eval_res,
             path=save_path,
             title=f"{cfg.dataset.name} Generated Samples (t=1)",
+            zero_one_range=is_zero_one,
         )
 
     logger.debug(f"Plot successfully saved to {save_path}.")

@@ -471,6 +471,9 @@ class Evaluator:
         """Maps data back to real space and computes distances/qualities."""
         results = {}
         ds = self.dl.dataset
+        while hasattr(ds, "dataset"):
+            ds = ds.dataset
+
         if hasattr(ds, "inverse_transform"):
             x_gen = ds.inverse_transform(x_gen)
             x_ref = ds.inverse_transform(x_ref)
