@@ -32,7 +32,7 @@ from typing import Any, Dict, Tuple, Optional, Union
 
 
 class Pipeline:
-    """Orchestrates the instantiation and training of generative methodologies."""
+    """Orchestrates the instantiation and training of generative methodologies"""
 
     logger = text_logger(__name__)
 
