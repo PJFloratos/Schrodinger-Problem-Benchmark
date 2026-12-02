@@ -90,8 +90,13 @@ def inspect_dataset(cfg: DictConfig) -> None:
     # Load data
     train, test = get_dataset(cfg)
 
+    dataset_type = str(cfg.dataset.type).lower()
+    if dataset_type == "mnist_pca":
+        check_mnist_pca(train, test)
+        plot_mnist_pca(cfg, test, save_path)
+
     # Duck-typing: 2D Toy Data vs Images
-    if "input_dim" in cfg.dataset:
+    elif "input_dim" in cfg.dataset:
         check_toy(cfg, train, test)
         plot_toy(cfg, train, test, save_path)
 
@@ -123,6 +128,44 @@ def inspect_dataset(cfg: DictConfig) -> None:
         )
 
     print(f"Dataset plot successfully saved to {save_path}")
+
+
+def check_mnist_pca(train, test) -> None:
+    d = train.data.shape[1]
+    assert test.data.shape[1] == d
+    assert not torch.equal(
+        train.data[:100], test.data[:100]
+    ), "train and test are identical!"
+    assert (
+        train.data.mean(0).abs().max() < 1e-4
+    ), "PCA training data should be zero-mean."
+
+    per_dim_var = float(train.data.var(dim=0).mean())
+    mean_sq_norm = float((train.data**2).sum(dim=1).mean())
+    print(
+        f"[MNISTd{d}] train={len(train)} test={len(test)} | "
+        f"mean ||z||^2 = {mean_sq_norm:.2f} | avg per-dim var = {per_dim_var:.4f}"
+    )
+
+
+def plot_mnist_pca(cfg, test, save_path) -> None:
+    _, raw_test = get_dataset(DictConfig({"dataset": {"type": "mnist"}}))
+    raw_imgs = torch.stack([raw_test[i] for i in range(64)])  # (64, 1, 28, 28)
+    recon_imgs = test.decode(test.data[:64])
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 6))
+    axes[0].imshow(make_grid(raw_imgs, nrow=8, pad_value=0.5).permute(1, 2, 0).numpy())
+    axes[0].set_title("Original MNIST (d = 784)")
+    axes[0].axis("off")
+
+    axes[1].imshow(
+        make_grid(recon_imgs, nrow=8, pad_value=0.5).permute(1, 2, 0).numpy()
+    )
+    axes[1].set_title(f"{cfg.dataset.name} Reconstruction (d = {test.n_components})")
+    axes[1].axis("off")
+
+    fig.savefig(save_path, bbox_inches="tight", dpi=150)
+    plt.close(fig)
 
 
 def check_toy(cfg, train, test):
