@@ -11,8 +11,8 @@ class VelocityMLP(nn.Module):
     def __init__(
         self,
         d=2,
-        hidden=128,
-        time_dim=64,
+        hidden=512,
+        time_dim=128,
         model_type="sde",
         fourier_scale=0.5,
         use_fourier=True,
