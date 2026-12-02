@@ -243,7 +243,7 @@ class Pipeline:
     def _get_model_class_and_kwargs(self, model_type: str):
         """Resolves the base architecture based on the dataset config."""
         dataset_type = str(self.cfg.dataset.type).lower()
-        is_image = dataset_type in ("mnist", "cifar10", "mnist_pca")
+        is_image = dataset_type in ("mnist", "cifar10")
         is_energy = model_type in ("ebm", "scone", "enot_potential")
 
         if is_image:

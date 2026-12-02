@@ -478,7 +478,13 @@ class Evaluator:
             x_gen = ds.inverse_transform(x_gen)
             x_ref = ds.inverse_transform(x_ref)
 
-        if self.is_image_data and direction == "b":
+        has_image_decoder = hasattr(ds, "to_images")
+        if has_image_decoder and direction == "b":
+            x_gen = ds.to_images(x_gen).to(x_gen.device)
+            x_ref = ds.to_images(x_ref).to(x_ref.device)
+
+        # if self.is_image_data and direction == "b":
+        if (self.is_image_data or has_image_decoder) and direction == "b":
             results.update(get_generative_quality_metrics(x_ref, x_gen))
         else:
             results["eval_MMD"] = float(get_mmd(x_ref, x_gen, device=self.device))

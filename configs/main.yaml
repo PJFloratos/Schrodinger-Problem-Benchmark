@@ -1,29 +1,29 @@
 defaults:
-  - dataset: sb_benchmark
-  - model: iam
+  - dataset: mnist_pca
+  - model: standard
   - _self_
 
 # --- Reproducibility & Hardware ---
 seed: 999
 eval_seed: 9999
-device: "cpu"
+device: "cuda"
 
-use_amp: false
-use_ema: false
+use_amp: true
+use_ema: true
 use_compile: false
 
 # --- Global Physics & Training Defaults ---
-reference: "ou"   # in ['brownian', 'ou']
+reference: "matched_ou"   # in ['brownian', 'ou']
 sigma: 0.1
-gamma: 1.0
-epochs: 50
+gamma: 2.0
+epochs: 500
 batch_size: 512
 learning_rate: 1e-3
 weight_decay: 1e-4
 grad_clip: 1.0
 
 # --- Global Evaluation Defaults ---
-eval_per: 1
+eval_per: 10
 plot_epoch: True
 save_interval: 500
 eval_sim_steps: 100

@@ -72,8 +72,14 @@ def _build_mnist_pca(
     ref: Optional[ReferenceProcess],
 ) -> Tuple[MNISTPCADataset, MNISTPCADataset]:
     """Builds PCA-projected MNIST train/test splits sharing the train PCA basis."""
-    image_size = int(cfg.dataset.get("image_size", 12))
-    n_components = image_size * image_size
+    # image_size = int(cfg.dataset.get("image_size", 12))
+    # n_components = image_size * image_size
+    if "input_dim" in cfg.dataset:
+        n_components = int(cfg.dataset.input_dim)
+    else:
+        image_size = int(cfg.dataset.get("image_size", 12))
+        n_components = image_size * image_size
+
     data_dir = str(cfg.dataset.get("data_dir", "./data"))
 
     train = MNISTPCADataset(

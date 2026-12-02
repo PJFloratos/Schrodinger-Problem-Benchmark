@@ -182,8 +182,12 @@ def generate_and_plot(
     else:
         save_path = os.path.join(cfg.plots_path, f"{signature}.png")
 
-    # Duck-typing: Does the dataset define image channels?
-    is_image = "input_channels" in cfg.dataset
+    # # Duck-typing: Does the dataset define image channels?
+    # is_image = "input_channels" in cfg.dataset
+
+    base_ds = _unwrap_dataset(dataset)
+    has_image_decoder = base_ds is not None and hasattr(base_ds, "to_images")
+    is_image = ("input_channels" in cfg.dataset) or has_image_decoder
 
     if not is_image:
         if n_samples is None:
@@ -263,10 +267,15 @@ def generate_and_plot(
         x_gen = _generate(
             generative_model, dynamics, cfg, n_samples=64, dataset=dataset
         )
-        base_ds = _unwrap_dataset(dataset)
-        is_zero_one = (base_ds is not None and hasattr(base_ds, "to_images")) or str(
-            cfg.dataset.type
-        ).lower() in ("mnist", "mnist_pca")
+        # base_ds = _unwrap_dataset(dataset)
+        # is_zero_one = (base_ds is not None and hasattr(base_ds, "to_images")) or str(
+        #     cfg.dataset.type
+        # ).lower() in ("mnist", "mnist_pca")
+
+        is_zero_one = has_image_decoder or str(cfg.dataset.type).lower() in (
+            "mnist",
+            "mnist_pca",
+        )
 
         plot_samples(
             x_gen,
