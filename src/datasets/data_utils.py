@@ -1,4 +1,10 @@
-from src.datasets import Toy2DDataset, MNISTDataset, CIFAR10Dataset, SBBenchmarkDataset
+from src.datasets import (
+    Toy2DDataset,
+    MNISTDataset,
+    CIFAR10Dataset,
+    MNISTPCADataset,
+    SBBenchmarkDataset,
+)
 from src.dynamics.references import ReferenceProcess, MatchedOUReference
 
 from torch.utils.data import Dataset
@@ -57,6 +63,24 @@ def _build_image(
     train, test = dataset_cls(train=True), dataset_cls(train=False)
     if isinstance(ref, MatchedOUReference):
         ref.fit(train, per_channel=True)
+
+    return train, test
+
+
+def _build_mnist_pca(
+    cfg: DictConfig,
+    ref: Optional[ReferenceProcess],
+) -> Tuple[MNISTPCADataset, MNISTPCADataset]:
+    """Builds PCA-projected MNIST train/test splits sharing the train PCA basis."""
+    n_components = int(
+        cfg.dataset.get("n_components", cfg.dataset.get("input_dim", 10))
+    )
+    data_dir = str(cfg.dataset.get("data_dir", "./data"))
+
+    train = MNISTPCADataset(data_dir=data_dir, n_components=n_components, train=True)
+    test = MNISTPCADataset(data_dir=data_dir, n_components=n_components, train=False)
+    if isinstance(ref, MatchedOUReference):
+        ref.fit(train, per_channel=False, flatten_mean=True)
 
     return train, test
 
@@ -139,6 +163,9 @@ def get_dataset(
 
     if dataset_type in IMAGE_DATASETS:
         return _build_image(dataset_type, ref)
+
+    if dataset_type == "mnist_pca":
+        return _build_mnist_pca(cfg, ref)
 
     if dataset_type == "sb_benchmark":
         return _build_sb_benchmark(cfg, ref)
