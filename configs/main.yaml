@@ -13,9 +13,9 @@ use_compile: false
 
 
 # --- Physics ---
-reference: "ou"     # in [brownian, ou, matched_ou]
-sigma: 0.1
-gamma: 1.0
+reference: "brownian"     # in [brownian, ou, matched_ou]
+sigma: 1.0
+gamma: 0.1
 
 
 # --- Training ---
