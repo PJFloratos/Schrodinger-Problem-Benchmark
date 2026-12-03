@@ -1,5 +1,5 @@
-name: "CGM-IC"          # in [CGM-IC, CGM-OT]
-type: "cgm"             # in [cgm, cgm_ot]
+name: "CGM-OT"          # in [CGM-IC, CGM-OT]
+type: "cgm_ot"             # in [cgm, cgm_ot]
 
 sim_steps: 200
 time_weighting: "bridge_score" # in [bridge_score, x1_pred, kl, none]
