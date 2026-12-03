@@ -7,26 +7,29 @@ defaults:
 seed: 999
 eval_seed: 9999
 device: "cuda"
-
 use_amp: false
 use_ema: true
 use_compile: false
 
-# --- Global Physics & Training Defaults ---
-reference: "matched_ou"   # in ['brownian', 'ou']
+
+# --- Physics ---
+reference: "ou"     # in [brownian, ou, matched_ou]
 sigma: 0.1
-gamma: 1.0
+gamma: 0.5
+
+
+# --- Training ---
 epochs: 500
 batch_size: 512
 learning_rate: 1e-3
 weight_decay: 1e-4
 grad_clip: 1.0
-
 use_scheduler: true
 warmup_steps: 500
 min_lr_ratio: 0.01
 
-# --- Global Evaluation Defaults ---
+
+# --- Evaluation ---
 eval_per: 20
 plot_epoch: True
 save_interval: 500
@@ -34,9 +37,15 @@ eval_sim_steps: 200
 track_gen_samples: 512
 eval_gen_samples: 4000
 
-# --- Dynamic Model Architectures ---
+
+# --- Model Architectures ---
 hidden_dim: 128
 time_dim: 64
+num_blocks: 4
+dropout: 0.0
+use_fourier: true
+fourier_scale: 0.5
+
 
 # --- Paths  ---
 experiments_dir: "./experiments"

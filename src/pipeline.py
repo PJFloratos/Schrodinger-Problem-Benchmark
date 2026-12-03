@@ -271,12 +271,21 @@ class Pipeline:
                 "image_size": image_size,
             }
 
-        model_cls = EnergyMLP if is_energy else VelocityMLP
-        return model_cls, {
+        mlp_kwargs = {
             "d": flat_dim,
-            "hidden": int(self.cfg.dataset.get("hidden_dim", self.cfg.hidden_dim)),
-            "time_dim": int(self.cfg.dataset.get("time_dim", self.cfg.time_dim)),
+            "hidden": int(self.cfg.get("hidden_dim", 128)),
+            "time_dim": int(self.cfg.get("time_dim", 64)),
+            "num_blocks": int(self.cfg.get("num_blocks", 4)),
+            "dropout": float(self.cfg.get("dropout", 0.0)),
+            "fourier_scale": float(self.cfg.get("fourier_scale", 0.5)),
         }
+
+        if is_energy:
+            return EnergyMLP, mlp_kwargs
+
+        mlp_kwargs["use_fourier"] = bool(self.cfg.get("use_fourier", True))
+
+        return VelocityMLP, mlp_kwargs
 
     def _build_model(self, model_type: str, context: str, name: str) -> torch.nn.Module:
         """
