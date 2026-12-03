@@ -58,29 +58,6 @@ class MNISTPCADataset(Dataset):
         )
         X = base.data.float().view(len(base), -1) / 255.0  # (N, 784) in [0, 1]
 
-        # cache_key = (data_dir, self.n_components)
-        # if cache_key not in self._pca_cache:
-        #     train_base = datasets.MNIST(
-        #         root=data_dir,
-        #         train=True,
-        #         download=True,
-        #         transform=transforms.ToTensor(),
-        #     )
-        #     X_train = train_base.data.float().view(len(train_base), -1).numpy() / 255.0
-        #     pca = PCA(n_components=self.n_components, random_state=42).fit(X_train)
-        #     mean = torch.from_numpy(pca.mean_).float()  # (784,)
-        #     components = torch.from_numpy(pca.components_).float()  # (d, 784)
-        #     self._pca_cache[cache_key] = (mean, components)
-        #
-        # self.mean, self.components = self._pca_cache[cache_key]
-        # z = (X - self.mean) @ self.components.T  # (N, d)
-
-        # target_dim = image_size * image_size
-        # if self.n_components < target_dim:
-        #     z = F.pad(z, (0, target_dim - self.n_components))
-        #
-        # self.data = z.view(-1, 1, image_size, image_size)
-
         cache_key = (data_dir, self.n_components)
         if cache_key not in self._pca_cache:
             train_base = datasets.MNIST(
@@ -98,8 +75,8 @@ class MNISTPCADataset(Dataset):
             )
             self._pca_cache[cache_key] = (mean, components, std)
 
-        self.mean, self.components, self.std = self._pca_cache[cache_key]
-        z = (X - self.mean) @ self.components.T
+        self.pixel_mean, self.components, self.std = self._pca_cache[cache_key]
+        z = (X - self.pixel_mean) @ self.components.T
         if self.whiten:
             z = z / self.std
 
@@ -107,17 +84,13 @@ class MNISTPCADataset(Dataset):
 
     def decode(self, z: torch.Tensor) -> torch.Tensor:
         """Maps latent (B, 1, H, H) or (B, d) tensors back to (B, 1, 28, 28) images in [0, 1]."""
-        # z_flat = z.reshape(z.shape[0], -1)[:, : self.n_components].to(
-        #     self.components.device
-        # )
-        # imgs = (z_flat @ self.components + self.mean).clamp(0.0, 1.0)
-        # return imgs.view(-1, 1, 28, 28)
         z_flat = z.reshape(z.shape[0], -1)[:, : self.n_components].to(
             self.components.device
         )
         if self.whiten:
             z_flat = z_flat * self.std
-        imgs = (z_flat @ self.components + self.mean).clamp(0.0, 1.0)
+        imgs = (z_flat @ self.components + self.pixel_mean).clamp(0.0, 1.0)
+
         return imgs.view(-1, 1, 28, 28)
 
     def to_images(self, z: torch.Tensor) -> torch.Tensor:
