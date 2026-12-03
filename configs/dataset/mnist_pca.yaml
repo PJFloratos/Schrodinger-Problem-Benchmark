@@ -7,7 +7,7 @@ type: "mnist_pca"
 # batch_size: 256
 
 input_dim: 144     # Number of principal components (e.g., 144 or 64)
-whiten: true       # Normalize each PC by 1 / sqrt(eigenvalue) -> unit variance
+whiten: false       # Normalize each PC by 1 / sqrt(eigenvalue) -> unit variance
 hidden_dim: 512    # MLP width (try 512 or 1024)
 time_dim: 128      # Time embedding dimension
 data_dir: "./data"

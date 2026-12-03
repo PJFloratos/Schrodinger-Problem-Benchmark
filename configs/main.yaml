@@ -15,7 +15,7 @@ use_compile: false
 # --- Physics ---
 reference: "ou"     # in [brownian, ou, matched_ou]
 sigma: 0.1
-gamma: 0.5
+gamma: 1.0
 
 
 # --- Training ---
@@ -39,10 +39,10 @@ eval_gen_samples: 4000
 
 
 # --- Model Architectures ---
-hidden_dim: 128
-time_dim: 64
-num_blocks: 4
-dropout: 0.0
+hidden_dim: 784
+time_dim: 128
+num_blocks: 6
+dropout: 0.1
 use_fourier: true
 fourier_scale: 0.5
 
@@ -105,7 +105,6 @@ logs_path: "${base_log_path}/${dataset.name}/${model.name}"
 #         - Solve training's evaluation bugs
 #
 #     2) SB Benchmark
-#         - Add benchmark creation dataset & examine expressivity
 #         - Decouple evaluation from training from the pipeline
 #
 ################################################################################
