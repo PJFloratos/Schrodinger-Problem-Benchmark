@@ -42,6 +42,30 @@ class ResBlock(nn.Module):
         return self.transform(h + self.shortcut(x))
 
 
+class MLPResBlock(nn.Module):
+    """1D counterpart to ResBlock: pre-norm residual MLP block with per-block time injection."""
+
+    def __init__(self, dim: int, time_emb_dim: int, dropout: float = 0.0):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim)
+        self.fc1 = nn.Linear(dim, dim)
+        self.time_mlp = nn.Linear(time_emb_dim, dim)
+        self.norm2 = nn.LayerNorm(dim)
+        self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
+        self.fc2 = nn.Linear(dim, dim)
+        self.act = nn.SiLU()
+
+        # Zero-init output projection so blocks start as identity mappings
+        nn.init.zeros_(self.fc2.weight)
+        nn.init.zeros_(self.fc2.bias)
+
+    def forward(self, x: torch.Tensor, t_emb: torch.Tensor) -> torch.Tensor:
+        h = self.fc1(self.act(self.norm1(x)))
+        h = h + self.act(self.time_mlp(t_emb))
+        h = self.fc2(self.dropout(self.act(self.norm2(h))))
+        return x + h
+
+
 class EnergyResBlock(nn.Module):
     """Time-independent residual block (ResBlock without the time embedding)."""
 
@@ -66,6 +90,27 @@ class EnergyResBlock(nn.Module):
         h = self.conv1(self.act(self.norm1(x)))
         h = self.conv2(self.act(self.norm2(h)))
         return self.resample(h + self.shortcut(x))
+
+
+class EnergyMLPResBlock(nn.Module):
+    """1D counterpart to EnergyResBlock: time-independent pre-norm residual MLP block."""
+
+    def __init__(self, dim: int, dropout: float = 0.0):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim)
+        self.fc1 = nn.Linear(dim, dim)
+        self.norm2 = nn.LayerNorm(dim)
+        self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
+        self.fc2 = nn.Linear(dim, dim)
+        self.act = nn.SiLU()
+
+        nn.init.zeros_(self.fc2.weight)
+        nn.init.zeros_(self.fc2.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.fc1(self.act(self.norm1(x)))
+        h = self.fc2(self.dropout(self.act(self.norm2(h))))
+        return x + h
 
 
 class FourierFeatures(nn.Module):

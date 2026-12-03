@@ -1,8 +1,11 @@
-from src.models.components import SinusoidalTimeEmbedding, FourierFeatures
-
+from src.models.components import (
+    SinusoidalTimeEmbedding,
+    FourierFeatures,
+    MLPResBlock,
+    EnergyMLPResBlock,
+)
 import torch
 from torch import nn
-from torch.nn.utils import spectral_norm
 
 import math
 
@@ -16,6 +19,8 @@ class VelocityMLP(nn.Module):
         model_type="sde",
         fourier_scale=0.5,
         use_fourier=True,
+        num_blocks=4,
+        dropout=0.0,
     ):
         super().__init__()
         self.model_type = model_type
@@ -33,49 +38,73 @@ class VelocityMLP(nn.Module):
             nn.Linear(time_dim, hidden),
             nn.SiLU(),
             nn.Linear(hidden, time_dim * 2),
-            nn.SiLU(),
         )
 
-        # 2. Spatial Encoder
+        # 2. Input Projection (scale Fourier frequencies by sqrt(2 / d) for high-d stability)
         if self.use_fourier:
             fourier_dim = 32
+            scaled_fourier = fourier_scale * math.sqrt(2.0 / max(d, 1))
             self.fourier = FourierFeatures(
                 in_features=d,
                 mapping_size=fourier_dim,
-                scale=fourier_scale,
+                scale=scaled_fourier,
             )
             x_in_dim = d + fourier_dim * 2
         else:
             self.fourier = None
             x_in_dim = d
 
-        self.x_encoder = nn.Sequential(
-            nn.Linear(x_in_dim, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, time_dim * 2),
-            nn.SiLU(),
+        self.in_proj = nn.Linear(x_in_dim, hidden)
+
+        # 3. Residual Backbone with Per-Block Time Conditioning
+        self.blocks = nn.ModuleList(
+            [
+                MLPResBlock(dim=hidden, time_emb_dim=hidden, dropout=dropout)
+                for _ in range(num_blocks)
+            ]
         )
 
-        # 3. Decoder Network
-        self.net = nn.Sequential(
-            nn.Linear(time_dim * 4, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, 1 if model_type == "iam" else d),
-        )
+        # 4. Output Head
+        self.out_norm = nn.LayerNorm(hidden)
+        self.out_act = nn.SiLU()
+        self.out_proj = nn.Linear(hidden, 1 if model_type == "iam" else d)
 
+        # self.x_encoder = nn.Sequential(
+        #     nn.Linear(x_in_dim, hidden),
+        #     nn.SiLU(),
+        #     nn.Linear(hidden, time_dim * 2),
+        #     nn.SiLU(),
+        # )
+
+        # # 3. Decoder Network
+        # self.net = nn.Sequential(
+        #     nn.Linear(time_dim * 4, hidden),
+        #     nn.SiLU(),
+        #     nn.Linear(hidden, hidden),
+        #     nn.SiLU(),
+        #     nn.Linear(hidden, 1 if model_type == "iam" else d),
+        # )
+
+    # def forward(self, x, t):
+    #     x_in = torch.cat([x, self.fourier(x)], dim=-1) if self.use_fourier else x
+    #     xemb = self.x_encoder(x_in)
+    #
+    #     t_emb = self.time_embed(t)
+    #     temb = self.time_encoder(t_emb)
+    #
+    #     h = torch.cat([xemb, temb], dim=-1)
+    #     out = self.net(h)
+    #
+    #     return out
     def forward(self, x, t):
         x_in = torch.cat([x, self.fourier(x)], dim=-1) if self.use_fourier else x
-        xemb = self.x_encoder(x_in)
+        h = self.in_proj(x_in)
+        temb = self.time_encoder(self.time_embed(t))
 
-        t_emb = self.time_embed(t)
-        temb = self.time_encoder(t_emb)
+        for block in self.blocks:
+            h = block(h, temb)
 
-        h = torch.cat([xemb, temb], dim=-1)
-        out = self.net(h)
-
-        return out
+        return self.out_proj(self.out_act(self.out_norm(h)))
 
 
 class EnergyMLP(nn.Module):
