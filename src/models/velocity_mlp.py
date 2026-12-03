@@ -14,12 +14,12 @@ class VelocityMLP(nn.Module):
     def __init__(
         self,
         d=2,
-        hidden=512,
+        hidden=768,
         time_dim=128,
         model_type="sde",
         fourier_scale=0.5,
         use_fourier=True,
-        num_blocks=4,
+        num_blocks=6,
         dropout=0.1,
     ):
         super().__init__()
