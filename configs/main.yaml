@@ -39,10 +39,10 @@ eval_gen_samples: 4000
 
 
 # --- Model Architectures ---
-hidden_dim: 784
-time_dim: 128
+hidden_dim: 1024      # 784
+time_dim: 256         # 128
 num_blocks: 6
-dropout: 0.1
+dropout: 0.15
 use_fourier: true
 fourier_scale: 0.5
 
