@@ -20,7 +20,7 @@ class VelocityMLP(nn.Module):
         fourier_scale=0.5,
         use_fourier=True,
         num_blocks=4,
-        dropout=0.0,
+        dropout=0.1,
     ):
         super().__init__()
         self.model_type = model_type

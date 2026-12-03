@@ -312,6 +312,7 @@ class Pipeline:
             ot_method=self.cfg.model.get("ot_method", "exact"),
             time_weighting=self.cfg.model.get("time_weighting", "bridge_score"),
             steps=self.cfg.eval_sim_steps,
+            t_eps=0.005,
         )
 
         opt = optim.AdamW(
