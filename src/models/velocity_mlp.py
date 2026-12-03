@@ -37,7 +37,7 @@ class VelocityMLP(nn.Module):
         self.time_encoder = nn.Sequential(
             nn.Linear(time_dim, hidden),
             nn.SiLU(),
-            nn.Linear(hidden, time_dim * 2),
+            nn.Linear(hidden, hidden),
         )
 
         # 2. Input Projection (scale Fourier frequencies by sqrt(2 / d) for high-d stability)
