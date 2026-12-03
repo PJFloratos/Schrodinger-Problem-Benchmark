@@ -13,7 +13,7 @@ use_compile: false
 
 
 # --- Physics ---
-reference: "ou"     # in [brownian, ou, matched_ou]
+reference: "matched_ou"     # in [brownian, ou, matched_ou]
 sigma: 1.0
 gamma: 1.0
 
