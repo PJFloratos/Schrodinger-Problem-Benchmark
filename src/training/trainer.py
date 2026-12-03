@@ -31,6 +31,9 @@ class Trainer(BaseTrainer):
         use_ema: bool = True,
         use_amp: bool = True,
         use_compile: bool = True,
+        use_scheduler: bool = True,
+        warmup_steps: int = 500,
+        min_lr_ratio: float = 0.01,
     ) -> None:
         super().__init__(
             dataset=dataset,
@@ -39,6 +42,9 @@ class Trainer(BaseTrainer):
             device=device,
             metric_logger=metric_logger,
             use_amp=use_amp,
+            use_scheduler=use_scheduler,
+            warmup_steps=warmup_steps,
+            min_lr_ratio=min_lr_ratio,
         )
 
         self.dynamics = dynamics
@@ -125,6 +131,7 @@ class Trainer(BaseTrainer):
                     log=True,
                     phase=phase,
                     epoch=epoch,
+                    scheduler=self.scheduler,
                 )
 
             total_loss += loss.detach().float()
@@ -169,6 +176,9 @@ class Trainer(BaseTrainer):
         Trainer.logger.debug("Start Training Process...")
 
         train_dl, valid_dl = self._get_loaders()
+        self.scheduler = self._build_scheduler(
+            self.opt, total_steps=epochs * len(train_dl)
+        )
 
         for epoch in range(1, epochs + 1):
             Trainer.logger.debug(f"-> Epoch: {epoch}/{epochs}")
@@ -188,15 +198,18 @@ class Trainer(BaseTrainer):
             phase_time = time.time() - phase_start
 
             # Aggregate Outer-Loop Epoch Metrics
+            current_lr = self.opt.param_groups[0]["lr"]
             if valid_loss:
                 metrics = {
                     "train_loss": train_loss,
                     "valid_loss": valid_loss,
+                    "lr": current_lr,
                     "phase_time_sec": phase_time,
                 }
             else:
                 metrics = {
                     "train_loss": train_loss,
+                    "lr": current_lr,
                     "phase_time_sec": phase_time,
                 }
 

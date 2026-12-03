@@ -63,6 +63,10 @@ class Pipeline:
         self.use_ema = self.cfg.model.get("use_ema", self.cfg.use_ema)
         self.weight_decay = self.cfg.model.get("weight_decay", self.cfg.weight_decay)
 
+        self.use_scheduler = self.cfg.get("use_scheduler", True)
+        self.warmup_steps = int(self.cfg.get("warmup_steps", 500))
+        self.min_lr_ratio = float(self.cfg.get("min_lr_ratio", 0.01))
+
         # Dataset coordinate map: x_norm = (x_raw - dataset_mean) / dataset_scale
         self.dataset_normalize = bool(getattr(self.train_dataset, "normalize", False))
         self.dataset_scale = float(getattr(self.train_dataset, "scale", 1.0))
@@ -312,7 +316,7 @@ class Pipeline:
             ot_method=self.cfg.model.get("ot_method", "exact"),
             time_weighting=self.cfg.model.get("time_weighting", "bridge_score"),
             steps=self.cfg.eval_sim_steps,
-            t_eps=0.005,
+            t_eps=self.cfg.model.get("t_eps", 0.005),
         )
 
         opt = optim.AdamW(
@@ -335,6 +339,9 @@ class Pipeline:
             use_amp=self.use_amp,
             use_ema=self.use_ema,
             use_compile=self.use_compile,
+            use_scheduler=self.use_scheduler,
+            warmup_steps=self.warmup_steps,
+            min_lr_ratio=self.min_lr_ratio,
         )
 
         gen_model, metrics = self.trainer.fit(

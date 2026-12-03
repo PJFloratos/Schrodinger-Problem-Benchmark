@@ -26,6 +26,9 @@ class BaseTrainer(ABC):
         metric_logger: Any,  # e.g., WandB or TensorBoard writer
         dynamics: Optional[BaseDynamics] = None,
         use_amp: bool = True,
+        use_scheduler: bool = True,
+        warmup_steps: int = 500,
+        min_lr_ratio: float = 0.01,
     ):
         self.dataset = dataset
         self.batch_size = batch_size
@@ -54,6 +57,11 @@ class BaseTrainer(ABC):
         # 2. Precision Settings
         self.use_amp = use_amp and (self.device.type == "cuda")
         self.amp_dtype = torch.float16 if self.device.type == "cuda" else torch.bfloat16
+
+        self.use_scheduler = bool(use_scheduler)
+        self.warmup_steps = int(warmup_steps)
+        self.min_lr_ratio = float(min_lr_ratio)
+        self.scheduler: Optional[torch.optim.lr_scheduler.LRScheduler] = None
 
         # Compute Cost: Hardware Footprint & Timing
         self.start_time = time.time()
@@ -137,6 +145,44 @@ class BaseTrainer(ABC):
     # ------------------------------------------------------------------
     # Shared Utils
     # ------------------------------------------------------------------
+    def _build_scheduler(
+        self,
+        opt: torch.optim.Optimizer,
+        total_steps: int,
+    ) -> Optional[torch.optim.lr_scheduler.LRScheduler]:
+        """Builds a linear-warmup + cosine-annealing LR scheduler over `total_steps`."""
+        if not self.use_scheduler:
+            return None
+
+        total_steps = max(int(total_steps), 1)
+        base_lr = opt.param_groups[0]["lr"]
+        eta_min = base_lr * self.min_lr_ratio
+
+        if self.warmup_steps <= 0 or total_steps <= 1:
+            return torch.optim.lr_scheduler.CosineAnnealingLR(
+                opt,
+                T_max=total_steps,
+                eta_min=eta_min,
+            )
+
+        warmup = min(self.warmup_steps, max(total_steps // 10, 1))
+        linear_warmup = torch.optim.lr_scheduler.LinearLR(
+            opt,
+            start_factor=0.1,
+            end_factor=1.0,
+            total_iters=warmup,
+        )
+        cosine_decay = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt,
+            T_max=max(total_steps - warmup, 1),
+            eta_min=eta_min,
+        )
+        return torch.optim.lr_scheduler.SequentialLR(
+            opt,
+            schedulers=[linear_warmup, cosine_decay],
+            milestones=[warmup],
+        )
+
     def _optimize_step(
         self,
         base_model: nn.Module,
@@ -147,6 +193,7 @@ class BaseTrainer(ABC):
         log: bool = False,
         phase: str = "train",
         epoch: int = None,
+        scheduler: Optional[torch.optim.lr_scheduler.LRScheduler] = None,
     ):
         """DRYs out the repetitive AMP, clipping, and EMA logic for both models."""
         opt.zero_grad(set_to_none=True)
@@ -169,10 +216,17 @@ class BaseTrainer(ABC):
             torch.nn.utils.clip_grad_norm_(base_model.parameters(), self.grad_clip)
 
         if self.use_amp:
+            scale_before = scaler.get_scale()
             scaler.step(opt)
             scaler.update()
+            stepped = scaler.get_scale() >= scale_before
         else:
             opt.step()
+            stepped = True
+
+        active_scheduler = scheduler if scheduler is not None else self.scheduler
+        if active_scheduler is not None and stepped:
+            active_scheduler.step()
 
         if ema:
             ema.update(base_model)
