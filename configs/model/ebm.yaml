@@ -2,16 +2,16 @@ name: "EBM"
 type: "ebm"
 
 ula_steps: 40
-ula_step_size: 1e-2 # 2e-3 # 4e-2
-eta_min: 5e-4 # 2e-4 # 1e-2
+ula_step_size: 3e-3 # 1e-2 # 2e-3 # 4e-2
+eta_min: 3e-4 # 2e-4 # 1e-2
 
-spatial_clip: 150.0
-l2_reg: 1e-4
-gp_weight: 1e-4
-cold_start: 0.01
+spatial_clip: 100.0
+l2_reg: 5e-4
+gp_weight: 1e-3
+cold_start: 0.05
 
-eta_max_infer: 2e-2 # 4e-3 # 5e-2
-eta_min_infer: 5e-4 # 1e-4 # 1e-3
+eta_max_infer: 5e-3 # 2e-2 # 4e-3 # 5e-2
+eta_min_infer: 3e-4 # 1e-4 # 1e-3
 ebm_steps: 1500
 
 buffer_size: 10000
