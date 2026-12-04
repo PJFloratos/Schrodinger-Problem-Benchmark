@@ -490,7 +490,9 @@ class Evaluator:
                 x_gen=x_gen,
             )
 
-        if cfg.model.type not in ["ebm", "enot", "scone"]:
+        if cfg.model.type not in ["ebm", "enot", "scone"] or (
+            x_true.ndim != 2 or x_true.shape[1] != 2
+        ):
             return
 
         num_points = min(2000, len(x_true))

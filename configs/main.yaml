@@ -43,7 +43,7 @@ hidden_dim: 128 # 784
 time_dim: 64 # 128
 num_blocks: 4 # 6
 dropout: 0.1
-use_fourier: true
+use_fourier: false
 fourier_scale: 0.15
 
 

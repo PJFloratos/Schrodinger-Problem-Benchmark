@@ -280,7 +280,7 @@ class Pipeline:
             "num_blocks": int(self.cfg.get("num_blocks", 4)),
             "dropout": 0.0 if is_energy else float(self.cfg.get("dropout", 0.0)),
             "fourier_scale": float(self.cfg.get("fourier_scale", 0.5)),
-            "use_fourier": bool(self.cfg.model.get("use_fourier", False)),
+            "use_fourier": bool(self.cfg.get("use_fourier", False)),
         }
 
         if is_energy:

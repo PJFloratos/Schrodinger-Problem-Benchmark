@@ -14,6 +14,5 @@ eta_max_infer: 2e-2 # 4e-3 # 5e-2
 eta_min_infer: 5e-4 # 1e-4 # 1e-3
 ebm_steps: 1500
 
-use_fourier: false
 buffer_size: 10000
 save_interval: 800
