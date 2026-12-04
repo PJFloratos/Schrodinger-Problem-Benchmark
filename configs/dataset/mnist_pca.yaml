@@ -1,11 +1,6 @@
 name: "MNIST_PCA"
 type: "mnist_pca"
 
-# input_channels: 1
-# image_size: 12   # 12x12 = 144 PCs (divisible by 4; use 8 for d=64)
-# data_dir: "./data"
-# batch_size: 256
-
 input_dim: 144     # Number of principal components (e.g., 144 or 64)
 whiten: false       # Normalize each PC by 1 / sqrt(eigenvalue) -> unit variance
 hidden_dim: 512    # MLP width (try 512 or 1024)

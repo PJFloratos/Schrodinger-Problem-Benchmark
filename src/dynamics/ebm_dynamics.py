@@ -76,7 +76,7 @@ class EBMDynamics(BaseDynamics):
         pbar: Optional[Any] = None,
     ) -> torch.Tensor:
         """
-        Runs annealed ULA targeting pi_theta(. | x) \propto exp(psi_theta(y)) R_{1|0}(y | x).
+        Runs annealed ULA targeting pi_theta(. | x) \\propto exp(psi_theta(y)) R_{1|0}(y | x).
         """
         if y_init is None:
             g = gen if gen is not None else torch.Generator(device=x.device)
@@ -91,6 +91,9 @@ class EBMDynamics(BaseDynamics):
         n_steps = int(steps if steps is not None else self.ula_steps)
         lr_max = float(eta_max if eta_max is not None else self.ula_step_size)
         lr_min = float(eta_min if eta_min is not None else self.eta_min)
+
+        mu_01 = self.reference.mu(x, 0.0, 1.0)
+        v_01 = self.reference._time(self.reference.V(0.0, 1.0), x)
 
         return run_ula(
             potential_fn=model,

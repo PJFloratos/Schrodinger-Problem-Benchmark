@@ -69,33 +69,6 @@ class VelocityMLP(nn.Module):
         self.out_act = nn.SiLU()
         self.out_proj = nn.Linear(hidden, 1 if model_type == "iam" else d)
 
-        # self.x_encoder = nn.Sequential(
-        #     nn.Linear(x_in_dim, hidden),
-        #     nn.SiLU(),
-        #     nn.Linear(hidden, time_dim * 2),
-        #     nn.SiLU(),
-        # )
-
-        # # 3. Decoder Network
-        # self.net = nn.Sequential(
-        #     nn.Linear(time_dim * 4, hidden),
-        #     nn.SiLU(),
-        #     nn.Linear(hidden, hidden),
-        #     nn.SiLU(),
-        #     nn.Linear(hidden, 1 if model_type == "iam" else d),
-        # )
-
-    # def forward(self, x, t):
-    #     x_in = torch.cat([x, self.fourier(x)], dim=-1) if self.use_fourier else x
-    #     xemb = self.x_encoder(x_in)
-    #
-    #     t_emb = self.time_embed(t)
-    #     temb = self.time_encoder(t_emb)
-    #
-    #     h = torch.cat([xemb, temb], dim=-1)
-    #     out = self.net(h)
-    #
-    #     return out
     def forward(self, x, t):
         x_in = torch.cat([x, self.fourier(x)], dim=-1) if self.use_fourier else x
         h = self.in_proj(x_in)
@@ -110,44 +83,56 @@ class VelocityMLP(nn.Module):
 class EnergyMLP(nn.Module):
     """Models a time-independent scalar potential: R^d -> R"""
 
-    def __init__(self, d=2, hidden=128, time_dim=64, model_type="ebm"):
+    def __init__(
+        self,
+        d: int = 2,
+        hidden: int = 768,
+        time_dim: int = 64,  # Accepted for Pipeline kwargs compatibility; unused
+        model_type: str = "ebm",
+        fourier_scale: float = 0.5,
+        fourier_dim: int = 64,
+        use_fourier: bool = True,
+        num_blocks: int = 6,
+        dropout: float = 0.0,
+    ):
         super().__init__()
         self.model_type = model_type
+        self.use_fourier = bool(use_fourier)
 
-        if model_type == "ebm":
-            fourier_dim = 64
-            # We scale the frequencies up slightly so it can catch the thin gap between spiral arms
+        # 1. Input Projection (concatenate raw x + scaled Fourier features for global + local resolution)
+        if self.use_fourier:
+            scaled_fourier = fourier_scale * math.sqrt(2.0 / max(d, 1))
             self.fourier = FourierFeatures(
                 in_features=d,
                 mapping_size=fourier_dim,
-                scale=0.5,
-                # scale=0.3,
+                scale=scaled_fourier,
             )
-            _dim = fourier_dim * 2
+            x_in_dim = d + fourier_dim * 2
         else:
-            _dim = d
+            self.fourier = None
+            x_in_dim = d
 
-        # 1. Spatial Encoder (Identical geometry to VelocityMLP for fair comparison)
-        self.x_encoder = nn.Sequential(
-            nn.Linear(_dim, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, hidden),
-            nn.SiLU(),
+        self.in_proj = nn.Linear(x_in_dim, hidden)
+
+        # 2. Time-Independent Pre-Norm Residual Backbone
+        res_scale = 1.0 / math.sqrt(max(num_blocks, 1))
+        self.blocks = nn.ModuleList(
+            [
+                EnergyMLPResBlock(dim=hidden, dropout=dropout, res_scale=res_scale)
+                for _ in range(num_blocks)
+            ]
         )
 
-        # 2. Scalar Potential Decoder
-        self.net = nn.Sequential(
-            nn.Linear(hidden, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, 1),  # Scalar output
-        )
+        # 3. Scalar Potential Output Head
+        self.out_act = nn.SiLU()
+        self.out_proj = nn.Linear(hidden, 1)
 
-    def forward(self, x, t=None):
-        # Accepts 't' purely for API compatibility with solvers, but ignores it
-        if self.model_type == "ebm":
-            features = self.fourier(x)
-            return self.net(self.x_encoder(features))
+    def forward(self, x: torch.Tensor, t: torch.Tensor = None) -> torch.Tensor:
+        # Accepts `t` purely for API compatibility with time-conditioned solvers/hooks
+        x_in = torch.cat([x, self.fourier(x)], dim=-1) if self.use_fourier else x
+        h = self.in_proj(x_in)
 
-        return self.net(self.x_encoder(x))
+        for block in self.blocks:
+            h = block(h)
+
+        return self.out_proj(self.out_act(h))

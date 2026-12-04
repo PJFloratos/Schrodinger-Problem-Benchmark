@@ -25,6 +25,20 @@ def _unwrap_dataset(
     return dataset
 
 
+def _prepare_for_plot(
+    x: torch.Tensor,
+    dataset: Optional[torch.utils.data.Dataset] = None,
+) -> torch.Tensor:
+    """Maps reference-space samples back to real/image space for plotting."""
+    base_ds = _unwrap_dataset(dataset)
+    if base_ds is not None:
+        if hasattr(base_ds, "inverse_transform"):
+            x = base_ds.inverse_transform(x)
+        if hasattr(base_ds, "to_images"):
+            x = base_ds.to_images(x)
+    return x
+
+
 def plot_samples(
     x_gen: torch.Tensor,
     metrics: Dict[str, float],
@@ -170,6 +184,7 @@ def generate_and_plot(
     dataset: Optional[torch.utils.data.Dataset] = None,
     epoch: Optional[int] = None,
     n_samples: Optional[int] = None,
+    x_gen: Optional[torch.Tensor] = None,
 ) -> None:
     """Handles dataset-specific generation and routing to the correct plotter."""
     logger.debug("Simulating trajectories for plot...")
@@ -182,9 +197,6 @@ def generate_and_plot(
     else:
         save_path = os.path.join(cfg.plots_path, f"{signature}.png")
 
-    # # Duck-typing: Does the dataset define image channels?
-    # is_image = "input_channels" in cfg.dataset
-
     base_ds = _unwrap_dataset(dataset)
     has_image_decoder = base_ds is not None and hasattr(base_ds, "to_images")
     is_image = ("input_channels" in cfg.dataset) or has_image_decoder
@@ -193,10 +205,14 @@ def generate_and_plot(
         if n_samples is None:
             n_samples = cfg.get("eval_gen_samples", 2000)
 
-        x_gen = _generate(
-            generative_model, dynamics, cfg, n_samples=n_samples, dataset=dataset
-        )
-        x_np = x_gen.detach().cpu().numpy()
+        if x_gen is not None:
+            x_plot = _prepare_for_plot(x_gen[:n_samples], dataset=dataset)
+        else:
+            x_plot = _generate(
+                generative_model, dynamics, cfg, n_samples=n_samples, dataset=dataset
+            )
+        # x_np = x_gen.detach().cpu().numpy()
+        x_np = x_plot.detach().cpu().numpy()
 
         metrics_text = (
             f"Loss: {eval_res.get('eval_loss', 0):.4f}\n"
@@ -218,8 +234,8 @@ def generate_and_plot(
                     [it[0] if isinstance(it, (tuple, list)) else it for it in items]
                 ).cpu()
 
-            if hasattr(dataset, "inverse_transform"):
-                x_ref = dataset.inverse_transform(x_ref)
+            if base_ds is not None and hasattr(base_ds, "inverse_transform"):
+                x_ref = base_ds.inverse_transform(x_ref)
             x_ref_np = x_ref.numpy()
 
             fig, axes = plt.subplots(1, 2, figsize=(14, 6.5), sharex=True, sharey=True)
@@ -264,13 +280,12 @@ def generate_and_plot(
         plt.close(fig)
     else:
         # Standard 8x8 grid for image domains
-        x_gen = _generate(
-            generative_model, dynamics, cfg, n_samples=64, dataset=dataset
-        )
-        # base_ds = _unwrap_dataset(dataset)
-        # is_zero_one = (base_ds is not None and hasattr(base_ds, "to_images")) or str(
-        #     cfg.dataset.type
-        # ).lower() in ("mnist", "mnist_pca")
+        if x_gen is not None and x_gen.shape[0] >= 64:
+            x_plot = _prepare_for_plot(x_gen[:64], dataset=dataset)
+        else:
+            x_plot = _generate(
+                generative_model, dynamics, cfg, n_samples=64, dataset=dataset
+            )
 
         is_zero_one = has_image_decoder or str(cfg.dataset.type).lower() in (
             "mnist",
@@ -278,7 +293,8 @@ def generate_and_plot(
         )
 
         plot_samples(
-            x_gen,
+            # x_gen,
+            x_plot,
             eval_res,
             path=save_path,
             title=f"{cfg.dataset.name} Generated Samples (t=1)",
@@ -291,9 +307,14 @@ def generate_and_plot(
 @torch.no_grad()
 def visualize_energy_landscape(model, real_data, buffer_data, device, save_path):
     # Create a dense 2D grid covering the Swiss Roll domain
+    all_pts = torch.cat([real_data.detach().cpu(), buffer_data.detach().cpu()], dim=0)
+    mins = all_pts.min(dim=0).values - 0.5
+    maxs = all_pts.max(dim=0).values + 0.5
+
     grid_size = 100
-    x = torch.linspace(-2.5, 2.5, grid_size)
-    y = torch.linspace(-2.5, 2.5, grid_size)
+    x = torch.linspace(float(mins[0]), float(maxs[0]), grid_size)
+    y = torch.linspace(float(mins[1]), float(maxs[1]), grid_size)
+
     xx, yy = torch.meshgrid(x, y, indexing="ij")
     grid = torch.stack([xx.flatten(), yy.flatten()], dim=-1).to(device)
 

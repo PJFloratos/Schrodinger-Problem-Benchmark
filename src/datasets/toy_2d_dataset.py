@@ -32,7 +32,8 @@ class Toy2DDataset(Dataset):
         stats: Optional[Tuple[Union[np.ndarray, torch.Tensor], float]] = None,
         target_mean: Optional[Iterable[float]] = None,
         target_std: Optional[float] = None,
-        gaussian_mu: Tuple[float, float] = (5.0, 5.0),
+        # gaussian_mu: Tuple[float, float] = (-5.0, 5.0),
+        gaussian_mu: Tuple[float, float] = (0.0, 0.0),
         gaussian_var: float = 0.002,
     ) -> None:
         super().__init__()

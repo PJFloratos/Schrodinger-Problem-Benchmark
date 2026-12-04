@@ -1,17 +1,20 @@
+from src.dynamics.ebm_dynamics import EBMDynamics
 from src.training.trainer import Trainer
 from src.utils.seed import derive_seed
 
 import torch
+from torch import nn
 
-import math
 import contextlib
 from tqdm import tqdm
-from typing import Any, Tuple
+from typing import Optional, Tuple
 
 
 class EBMTrainer(Trainer):
     """
     Neural Static Schrödinger Bridge via Energy-Based Modeling (Semi-Dual).
+    Delegates reference endpoint sampling, ULA chains, and contrastive/GP losses
+    to `EBMDynamics`.
     """
 
     def __init__(
@@ -20,68 +23,75 @@ class EBMTrainer(Trainer):
         dataset: torch.utils.data.Dataset,
         batch_size: int,
         opt: torch.optim.Optimizer,
-        metric_logger: Any,
+        metric_logger,
         seed: int,
-        sigma: float = 1.0,
-        gamma: float = 1.0,
+        dynamics: EBMDynamics,
         buffer_size: int = 10000,
         ula_steps: int = 50,
-        ula_step_size: float = 1e-3,
-        spatial_clip: float = 10.0,
-        l2_reg: float = 1e-4,
-        gp_weight: float = 0.0,
-        ebm_steps: int = 1000,  # K_infer for generation
-        eta_min: float = 1e-4,
         cold_start: float = 0.02,
-        **kwargs,
+        train_prop: float = 0.8,
+        grad_clip: Optional[float] = 1.0,
+        device: torch.device = torch.device("cpu"),
+        ema_mu: float = 0.999,
+        use_ema: bool = True,
+        use_amp: bool = True,
+        use_compile: bool = False,  # Disabled by default: ULA loops + higher-order GP clash with CUDA Graphs
+        use_scheduler: bool = True,
+        warmup_steps: int = 500,
+        min_lr_ratio: float = 0.01,
     ) -> None:
-        # Pass standard arguments up to the standard Trainer
+        if not isinstance(dynamics, EBMDynamics):
+            raise TypeError(
+                f"EBMTrainer requires an `EBMDynamics` instance, got {type(dynamics).__name__}."
+            )
+
         super().__init__(
             model=model,
             dataset=dataset,
             batch_size=batch_size,
             opt=opt,
             metric_logger=metric_logger,
-            sigma=sigma,
             seed=seed,
-            **kwargs,
+            dynamics=dynamics,
+            train_prop=train_prop,
+            grad_clip=grad_clip,
+            device=device,
+            ema_mu=ema_mu,
+            use_ema=use_ema,
+            use_amp=use_amp,
+            use_compile=use_compile,
+            use_scheduler=use_scheduler,
+            warmup_steps=warmup_steps,
+            min_lr_ratio=min_lr_ratio,
         )
-        self.eta = ula_step_size
-        self.eta_min = eta_min
-        self.ula_steps = ula_steps
 
-        # Precompute the analytical transition moments at t=1
-        # self.gamma = gamma
-        # self.alpha = math.exp(-self.gamma)
-        # self.beta_sq = (sigma**2 / (2 * self.gamma)) * (1 - math.exp(-2 * self.gamma))
-        # self.beta = math.sqrt(self.beta_sq)
-        self.sigma = sigma
+        self.buffer_size = int(buffer_size)
+        self.cold_start = float(cold_start)
+        self.replay_buffer_x: Optional[torch.Tensor] = None
+        self.replay_buffer_y: Optional[torch.Tensor] = None
 
-        self.l2_reg = l2_reg
-        self.ebm_steps = ebm_steps
-        self.cold_start = cold_start
-        self.buffer_size = buffer_size
-        self.gp_weight = gp_weight
+        self._init_replay_buffer(self.data_shape)
 
-    def _init_replay_buffer(self, sample_shape: torch.Size, dtype: torch.dtype) -> None:
+    def _init_replay_buffer(
+        self,
+        sample_shape: Tuple[int, ...],
+        dtype: torch.dtype = torch.float32,
+    ) -> None:
         """Initializes the persistent persistent MCMC replay buffer."""
         g_init = torch.Generator(device=self.device).manual_seed(
             derive_seed(self.seed, "ebm_buffer_init")
         )
-        shape = (self.buffer_size,) + sample_shape
 
-        self.replay_buffer_x = (
-            torch.randn(shape, device=self.device, dtype=dtype, generator=g_init)
-            * self.sigma
+        x0, y0 = self.dynamics.sample_reference_endpoints(
+            batch_size=self.buffer_size,
+            shape=sample_shape,
+            device=self.device,
+            gen=g_init,
+            memory_format=self.memory_format,
         )
-        self.replay_buffer_y = self.replay_buffer_x + self.sigma * torch.randn(
-            shape, device=self.device, dtype=dtype, generator=g_init
-        )
-        # self.replay_buffer_y = (
-        #     self.alpha * self.replay_buffer_x
-        #     + self.beta
-        #     * torch.randn(shape, device=self.device, dtype=dtype, generator=g_init)
-        # )
+
+        self.replay_buffer_x = x0.to(dtype=dtype, memory_format=self.memory_format)
+        self.replay_buffer_y = y0.to(dtype=dtype, memory_format=self.memory_format)
 
     @torch.no_grad()
     def _generate_fake_samples(
@@ -89,11 +99,10 @@ class EBMTrainer(Trainer):
         model: torch.nn.Module,
         batch_size: int,
         sample_shape: torch.Size,
-        dtype: torch.dtype,
         gen: torch.Generator,
-        y_real: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """The Negative Phase: Uses Unadjusted Langevin Algorithm (ULA) to sample from the model."""
+        """Draws persistent buffer chains, refreshes cold-start particles, and runs ULA."""
+
         # 1. Fetch from Replay Buffer
         idx = torch.randperm(self.buffer_size, device=self.device, generator=gen)[
             :batch_size
@@ -101,109 +110,49 @@ class EBMTrainer(Trainer):
         x_fake = self.replay_buffer_x[idx].clone()
         y_fake = self.replay_buffer_y[idx].clone()
 
-        # This constant wash of fresh prior particles prevents the buffer from
-        # stagnating in "islands" and forces continuous exploration.
-        cold_mask = (
-            torch.rand(batch_size, device=self.device, generator=gen) < self.cold_start
-        )
-        n_cold = int(cold_mask.sum())
-        if n_cold > 0:
-            xc = (
-                torch.randn(
-                    (n_cold, *sample_shape),
+        if self.cold_start > 0.0:
+            cold_mask = (
+                torch.rand(batch_size, device=self.device, generator=gen)
+                < self.cold_start
+            )
+            n_cold = int(cold_mask.sum())
+            if n_cold > 0:
+                xc, yc = self.dynamics.sample_reference_endpoints(
+                    batch_size=n_cold,
+                    shape=sample_shape,
                     device=self.device,
-                    dtype=dtype,
-                    generator=gen,
+                    gen=gen,
+                    memory_format=self.memory_format,
                 )
-                * self.sigma
-            )
-            x_fake[cold_mask] = xc
-            # y_fake[cold_mask] = self.alpha * xc + self.beta * torch.randn_like(xc)
-            y_fake[cold_mask] = xc + self.sigma * torch.randn(
-                xc.shape, device=self.device, dtype=dtype, generator=gen
-            )
+                # Transport cold-start particles across the bridge before joining equilibrated chains
+                yc = self.dynamics.sample_conditional_ula(
+                    model=model,
+                    x=xc,
+                    y_init=yc,
+                    steps=self.dynamics.ula_steps,
+                    eta_max=self.dynamics.ula_step_size,
+                    eta_min=self.dynamics.eta_min,
+                    gen=gen,
+                    drop_last_noise=False,
+                    memory_format=self.memory_format,
+                    use_amp=False,
+                    amp_dtype=self.amp_dtype,
+                )
+                x_fake[cold_mask] = xc
+                y_fake[cold_mask] = yc
 
-        # Pre-allocate noise to avoid allocating new memory inside the tight ULA loop
-        noise_buffer = torch.empty_like(y_fake)
-
-        # 3. Langevin MCMC Steps
-        for i in range(self.ula_steps):
-            # Anneal the step size so particles freeze into the dots instead of blurring
-            progress = i / max(1, self.ula_steps - 1)
-            current_eta = self.eta * (self.eta_min / self.eta) ** progress
-
-            # y_fake.requires_grad_(True)
-            y_fake = y_fake.detach().requires_grad_(True)
-            with torch.enable_grad():
-                # Let MCMC benefit from AMP if it is enabled
-                with torch.autocast(
-                    device_type=self.device.type,
-                    dtype=self.amp_dtype,
-                    enabled=self.use_amp,
-                ):
-                    psi_fake = model(y_fake)
-
-                grad_psi = torch.autograd.grad(
-                    outputs=psi_fake.sum(), inputs=y_fake, create_graph=False
-                )[0]
-
-            # drift = grad_psi + (self.alpha * x_fake - y_fake) / self.beta_sq
-            drift = grad_psi + (x_fake - y_fake) / self.sigma**2
-
-            # Fill the pre-allocated buffer with standard normal noise
-            noise_buffer.normal_(generator=gen)
-
-            y_fake = (
-                y_fake.detach()
-                + 0.5 * current_eta * drift
-                + math.sqrt(current_eta) * noise_buffer
-            )
+        y_fake = self.dynamics.sample_conditional_ula(
+            model=model,
+            x=x_fake,
+            y_init=y_fake,
+            gen=gen,
+            drop_last_noise=False,
+            memory_format=self.memory_format,
+            use_amp=self.use_amp,
+            amp_dtype=self.amp_dtype,
+        )
 
         return x_fake, y_fake, idx
-
-    def _compute_contrastive_loss(
-        self, model: torch.nn.Module, y_real: torch.Tensor, y_fake: torch.Tensor
-    ) -> torch.Tensor:
-
-        # 1. Create fresh leaf tensors strictly for tracking the gradient penalty.
-        # We detach y_fake first so PyTorch doesn't try to backpropagate
-        # all the way through the 80 MCMC loops!
-        y_real_tracked = y_real.detach().requires_grad_(True)
-        y_fake_tracked = y_fake.detach().requires_grad_(True)
-
-        # 2. Forward passes using the specifically tracked tensors
-        psi_real = model(y_real_tracked)
-        psi_gen = model(y_fake_tracked)
-
-        # 3. Standard Contrastive Divergence
-        loss = psi_gen.mean() - psi_real.mean()
-
-        # 4. Soft Two-Sided Anchor (Prevents the -2400 runaway scale)
-        loss = loss + self.l2_reg * (psi_real.pow(2).mean() + psi_gen.pow(2).mean())
-
-        # 5. Full-Space Gradient Penalty (The Black Hole Preventer)
-        if torch.is_grad_enabled():
-            # Gradients on the data manifold
-            grad_real = torch.autograd.grad(
-                outputs=psi_real.sum(),
-                inputs=y_real_tracked,
-                create_graph=True,
-                retain_graph=True,
-            )[0]
-
-            # Gradients on the MCMC particles
-            grad_fake = torch.autograd.grad(
-                outputs=psi_gen.sum(),
-                inputs=y_fake_tracked,
-                create_graph=True,
-                retain_graph=True,
-            )[0]
-
-            loss = loss + self.gp_weight * (
-                grad_real.pow(2).sum(dim=1).mean() + grad_fake.pow(2).sum(dim=1).mean()
-            )
-
-        return loss
 
     def _process_data_loaders(
         self, dl: torch.utils.data.DataLoader, epoch: int, model: torch.nn.Module
@@ -221,17 +170,15 @@ class EBMTrainer(Trainer):
             sample_shape = y_batch.shape[1:]
 
             # 1. Initialize buffer on the very first batch
-            if getattr(self, "replay_buffer_x", None) is None:
-                self._init_replay_buffer(sample_shape, y_batch.dtype)
+            if self.replay_buffer_x is None:
+                self._init_replay_buffer(sample_shape)
 
-            # 2. Negative Phase (Sample Generation)
+            # 1. Negative phase (conditional ULA under current potential)
             x_fake, y_fake, idx = self._generate_fake_samples(
                 model=model,
                 batch_size=batch_size,
                 sample_shape=sample_shape,
-                dtype=y_batch.dtype,
                 gen=gen,
-                y_real=y_batch,
             )
 
             # 3. Update Persistent Chains
@@ -247,7 +194,11 @@ class EBMTrainer(Trainer):
                     dtype=self.amp_dtype,
                     enabled=self.use_amp,
                 ):
-                    loss = self._compute_contrastive_loss(model, y_batch, y_fake)
+                    loss = self.dynamics.compute_loss(
+                        model=model,
+                        y_real=y_batch,
+                        y_fake=y_fake,
+                    )
 
             # 5. Model Optimization
             if training:
@@ -260,6 +211,7 @@ class EBMTrainer(Trainer):
                     log=True,
                     phase=phase,
                     epoch=epoch,
+                    scheduler=self.scheduler,
                 )
 
             total_loss += loss.detach().float()

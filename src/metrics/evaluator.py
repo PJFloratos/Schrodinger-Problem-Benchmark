@@ -158,9 +158,15 @@ class Evaluator:
         )
 
         # 4. Compute Metrics
+        nfe = int(
+            self.solver_kwargs.get(
+                "ebm_steps",
+                getattr(dynamics, "infer_steps", self.sde_steps),
+            )
+        )
         results = {
             "eval_samples": n_eval,
-            "eval_NFEs": self.sde_steps,
+            "eval_NFEs": nfe,
             "eval_generation_time": gen_time,
         }
         if loss is not None:
@@ -174,7 +180,9 @@ class Evaluator:
             self._log_results(results)
 
         if epoch and cfg:
-            self._visualize(model, dynamics, results, x_true, epoch, cfg, plot_kwargs)
+            self._visualize(
+                model, dynamics, results, x_true, x_gen, epoch, cfg, plot_kwargs
+            )
 
         return results
 
@@ -357,55 +365,6 @@ class Evaluator:
 
         return total_loss / max(1, n_batches)
 
-    # def _generate_samples(
-    #     self,
-    #     model: nn.Module,
-    #     sampler: EulerSampler,
-    #     x_true: torch.Tensor,
-    #     n_eval: int,
-    #     direction: str,
-    # ) -> Tuple[torch.Tensor, torch.Tensor, float]:
-    #     """Handles the forward or backward generation chains."""
-    #     gen_start = time.time()
-    #
-    #     kwargs = self.solver_kwargs.copy()
-    #
-    #     if direction == "b":
-    #         # Backward Chain: Prior -> Data
-    #         x_gen = sampler.generate(
-    #             model=model,
-    #             shape=self.data_shape,
-    #             n_samples=n_eval,
-    #             device=self.device,
-    #             init_seed=derive_seed(self.seed, "eval_solver_init"),
-    #             step_seed=derive_seed(self.seed, "eval_solver_step"),
-    #             **kwargs,
-    #         )
-    #         x_ref = x_true[self._ref_perm[:n_eval]]
-    #     else:
-    #         # Forward Chain: Data -> Prior
-    #         x_init = x_true[self._ref_perm[:n_eval]].to(
-    #             self.device, memory_format=self.memory_format
-    #         )
-    #         x_gen = sampler.generate(
-    #             model=model,
-    #             x_init=x_init,
-    #             batch_size=256,
-    #             step_seed=self._forward_sim_seed,
-    #             **kwargs,
-    #         )
-    #         # Re-seed prior target generator for comparison
-    #         self._prior_gen.manual_seed(self._prior_seed)
-    #         x_ref = torch.randn(
-    #             x_gen.shape,
-    #             device=self.device,
-    #             dtype=x_gen.dtype,
-    #             generator=self._prior_gen,
-    #         ).contiguous(memory_format=self.memory_format)
-    #
-    #     gen_time = time.time() - gen_start
-    #     return x_gen, x_ref, gen_time
-
     def _generate_samples(
         self,
         model: nn.Module,
@@ -513,6 +472,7 @@ class Evaluator:
         dynamics: Optional[BaseDynamics],
         results: Dict[str, float],
         x_true: torch.Tensor,
+        x_gen: torch.Tensor,
         epoch: int,
         cfg: Any,
         plot_kwargs: Optional[Dict[str, Any]],
@@ -527,6 +487,7 @@ class Evaluator:
                 cfg=cfg,
                 dataset=self.dl.dataset,
                 epoch=epoch,
+                x_gen=x_gen,
             )
 
         if cfg.model.type not in ["ebm", "enot", "scone"]:

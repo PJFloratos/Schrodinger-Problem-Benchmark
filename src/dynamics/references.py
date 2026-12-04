@@ -189,6 +189,33 @@ class ReferenceProcess(ABC):
 
         return score_x0, score_x1
 
+    def sample_reverse_posterior_01(
+        self,
+        x1: torch.Tensor,
+        gen: torch.Generator,
+        memory_format: torch.memory_format = torch.contiguous_format,
+    ) -> torch.Tensor:
+        """Samples x0 ~ R_{0|1}(. | x1) via exact Gaussian conditioning."""
+        a01 = self._time(self.A(0.0, 1.0), x1)
+        b01 = self._to(self.B(0.0, 1.0), x1)
+        v01 = self._time(self.V(0.0, 1.0), x1)
+        v01 = v01.clamp_min(1e-12) if isinstance(v01, torch.Tensor) else max(v01, 1e-12)
+
+        m0 = self._to(self.r0_mean, x1)
+        v0 = max(self.r0_std**2, 1e-12)
+
+        prec_post = (1.0 / v0) + (a01**2) / v01
+        v_post = 1.0 / prec_post
+        mean_post = v_post * ((m0 / v0) + (a01 * (x1 - b01)) / v01)
+
+        std_post = (
+            torch.sqrt(v_post.clamp_min(1e-12))
+            if isinstance(v_post, torch.Tensor)
+            else math.sqrt(max(v_post, 1e-12))
+        )
+        z = randn_like_with_gen(x1, gen, memory_format)
+        return mean_post + std_post * z
+
     # ------------------------------------------------------------------
     # Conditional Bridge: R_{t|0,1}(. | x0, x1)
     # ------------------------------------------------------------------

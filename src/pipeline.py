@@ -179,6 +179,8 @@ class Pipeline:
             dynamics=self.dynamics,
             log=True,
             use_amp=self.cfg.use_amp,
+            cfg=self.cfg,
+            visualize=visualize,
             num_samples=self.cfg.eval_gen_samples,
             plot_kwargs=self.plot_kwargs,
         )
@@ -234,7 +236,7 @@ class Pipeline:
         eval_res = self.evaluator.evaluate(
             model,
             dynamics=self.dynamics,
-            num_samples=self.cfg.track_gen_samples,
+            num_samples=self.cfg.eval_gen_samples,
             use_amp=self.cfg.use_amp,
             direction=direction,
             epoch=epoch,
@@ -276,14 +278,13 @@ class Pipeline:
             "hidden": int(self.cfg.get("hidden_dim", 128)),
             "time_dim": int(self.cfg.get("time_dim", 64)),
             "num_blocks": int(self.cfg.get("num_blocks", 4)),
-            "dropout": float(self.cfg.get("dropout", 0.0)),
+            "dropout": 0.0 if is_energy else float(self.cfg.get("dropout", 0.0)),
             "fourier_scale": float(self.cfg.get("fourier_scale", 0.5)),
+            "use_fourier": bool(self.cfg.model.get("use_fourier", False)),
         }
 
         if is_energy:
             return EnergyMLP, mlp_kwargs
-
-        mlp_kwargs["use_fourier"] = bool(self.cfg.get("use_fourier", True))
 
         return VelocityMLP, mlp_kwargs
 
@@ -505,7 +506,9 @@ class Pipeline:
 
     def _run_ebm(self) -> torch.nn.Module:
         model = self._build_model("ebm", "ebm_model_init", name="ebm_model")
-        self.logger.info(f"EBM Model deployed on: {self.device}")
+        self.logger.info(
+            f"EBM Model deployed on: {self.device} | Reference: {self.reference.name}"
+        )
 
         self.dynamics = EBMDynamics(
             reference=self.reference,
@@ -526,6 +529,7 @@ class Pipeline:
             model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
 
         self.trainer = EBMTrainer(
@@ -543,12 +547,14 @@ class Pipeline:
             use_amp=self.use_amp,
             use_ema=self.use_ema,
             use_compile=False,
+            use_scheduler=self.use_scheduler,
+            warmup_steps=self.warmup_steps,
+            min_lr_ratio=self.min_lr_ratio,
         )
 
-        # Configure plotting artifacts for EBM
+        # Safe: replay_buffer_y is eagerly allocated in EBMTrainer.__init__ and mutated in-place
         self.plot_kwargs = {"buffer_y": self.trainer.replay_buffer_y}
 
-        # Standard epoch orchestration inherited from Trainer
         gen_model, metrics = self.trainer.fit(
             epochs=self.cfg.epochs,
             save_per=self.cfg.model.get("save_interval", 500),

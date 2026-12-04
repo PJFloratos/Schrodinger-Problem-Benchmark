@@ -93,24 +93,19 @@ class EnergyResBlock(nn.Module):
 
 
 class EnergyMLPResBlock(nn.Module):
-    """1D counterpart to EnergyResBlock: time-independent pre-norm residual MLP block."""
+    """1D time-independent residual MLP block without normalization (preserves global energy slope)."""
 
-    def __init__(self, dim: int, dropout: float = 0.0):
+    def __init__(self, dim: int, dropout: float = 0.0, res_scale: float = 0.5):
         super().__init__()
-        self.norm1 = nn.LayerNorm(dim)
         self.fc1 = nn.Linear(dim, dim)
-        self.norm2 = nn.LayerNorm(dim)
+        self.act = nn.SiLU()
         self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
         self.fc2 = nn.Linear(dim, dim)
-        self.act = nn.SiLU()
-
-        nn.init.zeros_(self.fc2.weight)
-        nn.init.zeros_(self.fc2.bias)
+        self.res_scale = float(res_scale)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.fc1(self.act(self.norm1(x)))
-        h = self.fc2(self.dropout(self.act(self.norm2(h))))
-        return x + h
+        h = self.fc2(self.dropout(self.act(self.fc1(x))))
+        return x + self.res_scale * h
 
 
 class FourierFeatures(nn.Module):
