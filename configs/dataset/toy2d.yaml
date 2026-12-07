@@ -1,5 +1,5 @@
-name: "Checkerboard"   # in [SwissRoll, Moons, Checkerboard, 8Gaussians, Gaussian]
-type: "checkerboard"   # in [swiss_roll, moons, checkerboard, 8gaussians, gaussian]
+name: "SwissRoll"   # in [SwissRoll, Moons, Checkerboard, 8Gaussians, Gaussian]
+type: "swiss_roll"   # in [swiss_roll, moons, checkerboard, 8gaussians, gaussian]
 
 normalize: true
 

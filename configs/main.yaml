@@ -1,7 +1,8 @@
 defaults:
   - dataset: mnist_pca
-  - model: ebm
+  - model: scone
   - _self_
+
 
 # --- Reproducibility & Hardware ---
 seed: 999
@@ -9,11 +10,12 @@ eval_seed: 9999
 device: "cuda"
 use_amp: false
 use_ema: true
+ema_mu: 0.99 # 0.999
 use_compile: false
 
 
 # --- Physics ---
-reference: "brownian"     # in [brownian, ou, matched_ou]
+reference: "brownian"   # in [brownian, ou, matched_ou]
 sigma: 1.0
 sigma_0: 1.0
 gamma: 1.0
@@ -22,16 +24,16 @@ gamma: 1.0
 # --- Training ---
 epochs: 200
 batch_size: 512
-learning_rate: 5e-4
+learning_rate: 2e-4
 weight_decay: 1e-4
 grad_clip: 1.0
 use_scheduler: true
-warmup_steps: 500
+warmup_steps: 250
 min_lr_ratio: 0.01
 
 
 # --- Evaluation ---
-eval_per: 20
+eval_per: 5
 plot_epoch: True
 save_interval: 500
 eval_sim_steps: 200
@@ -39,12 +41,12 @@ eval_gen_samples: 2000
 
 
 # --- Model Architectures ---
-hidden_dim: 128 # 784
-time_dim: 64 # 128
-num_blocks: 4 # 6
-dropout: 0.1
+hidden_dim: 512 # 128
+time_dim: 128 # 64
+num_blocks: 6 # 4
+dropout: 0.0
 use_fourier: false
-fourier_scale: 0.15
+fourier_scale: 0.1
 
 
 # --- Paths  ---

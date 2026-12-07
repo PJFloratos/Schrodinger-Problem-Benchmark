@@ -1,15 +1,22 @@
 name: "SCONE"
 type: "scone"
 
-ula_steps: 40
-ula_step_size: 1e-3
-l2_reg: 1e-3
-cold_start: 0.05
-spatial_clip: 0.0
-eta_min_infer: 1e-5
-ebm_steps: 1000
-buffer_size: 10000
-save_interval: 500
+# --- Training ULA (Short-Run Persistent Chains) ---
+ula_steps: 100
+ula_step_size: 1e-2 # 5e-3
+eta_min: 3e-4 # 1e-3
+cold_start: 0.01
+buffer_size: 4096
 
-# Spatial clip was not useful in the toy datasets
-# In the geometry of the different modes is not there increase the step size
+# --- Inference ULA (Long-Run Sampling) ---
+scone_steps: 2000
+eta_max_infer: 2e-2 # 5e-2
+eta_min_infer: 2e-4 # 1e-3
+
+# --- Regularization & Stability ---
+spatial_clip: 10.0
+l2_reg: 1e-4
+gp_weight: 1e-4
+
+# --- Runtime ---
+save_interval: 500

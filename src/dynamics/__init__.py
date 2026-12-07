@@ -8,3 +8,4 @@ from src.dynamics.utils import *
 from src.dynamics.base_dynamics import BaseDynamics
 from src.dynamics.ebm_dynamics import EBMDynamics
 from src.dynamics.cgm_dynamics import CGMDynamics
+from src.dynamics.scone_dynamics import SCONEDynamics

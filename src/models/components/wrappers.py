@@ -1,6 +1,8 @@
 import torch
 import torch.nn as nn
 
+from typing import Tuple
+
 
 class SF2MInferenceWrapper(nn.Module):
     """
@@ -50,21 +52,22 @@ class SF2MInferenceWrapper(nn.Module):
 
 
 class SCONEWrapper(torch.nn.Module):
-    """Packs the dual potentials together so the Evaluator can treat them as a single model."""
+    """Packs the dual potentials (phi, psi) together so Evaluator and BaseDynamics can treat them as a single model."""
 
     def __init__(
         self,
         phi_model: torch.nn.Module,
         psi_model: torch.nn.Module,
-        sigma: float,
-        reference: str,
-    ):
+    ) -> None:
         super().__init__()
         self.model_type = "scone"
         self.phi = phi_model
         self.psi = psi_model
-        self.sigma = sigma
-        self.reference = reference
+
+    def forward(
+        self, x: torch.Tensor, y: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        return self.phi(x), self.psi(y)
 
 
 class ENOTWrapper(nn.Module):

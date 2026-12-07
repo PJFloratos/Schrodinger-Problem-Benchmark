@@ -161,7 +161,10 @@ class Evaluator:
         nfe = int(
             self.solver_kwargs.get(
                 "ebm_steps",
-                getattr(dynamics, "infer_steps", self.sde_steps),
+                self.solver_kwargs.get(
+                    "scone_steps",
+                    getattr(dynamics, "infer_steps", self.sde_steps),
+                ),
             )
         )
         results = {
@@ -451,7 +454,7 @@ class Evaluator:
             if (
                 self.ground_truth_v
                 and direction == "b"
-                and model.model_type not in ["ebm", "iam"]
+                and model.model_type not in ["ebm", "iam", "scone"]
             ):
                 results["drift_MSE"] = get_drift_mse(model, self.ground_truth_v, x_gen)
 

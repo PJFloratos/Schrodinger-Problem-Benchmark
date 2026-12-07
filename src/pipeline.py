@@ -6,7 +6,7 @@ from src.dynamics.references import (
     OUReference,
     MatchedOUReference,
 )
-from src.dynamics import BaseDynamics, EBMDynamics, CGMDynamics
+from src.dynamics import BaseDynamics, CGMDynamics, EBMDynamics, SCONEDynamics
 from src.training import (
     Trainer,
     IPFTrainer,
@@ -84,11 +84,11 @@ class Pipeline:
         self.reference = self._build_reference()
         self.dynamics: Optional[BaseDynamics] = None
 
-        self.logger.info(
-            f"Physics Scaled: sigma_raw={self.cfg.sigma} -> "
-            f"sigma_norm={self.normalized_sigma:.5f} (scale={self.dataset_scale:.3f}) "
-            f"gamma={self.gamma:.3f} (Invariant)"
-        )
+        # self.logger.info(
+        #     f"Physics Scaled: sigma_raw={self.cfg.sigma} -> "
+        #     f"sigma_norm={self.normalized_sigma:.5f} (scale={self.dataset_scale:.3f}) "
+        #     f"gamma={self.gamma:.3f} (Invariant)"
+        # )
 
         # Extract solver-specific kwargs directly from the config
         solver_kwargs = {}
@@ -348,6 +348,7 @@ class Pipeline:
             grad_clip=self.cfg.grad_clip,
             use_amp=self.use_amp,
             use_ema=self.use_ema,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
             use_compile=self.use_compile,
             use_scheduler=self.use_scheduler,
             warmup_steps=self.warmup_steps,
@@ -546,6 +547,7 @@ class Pipeline:
             grad_clip=self.cfg.grad_clip,
             use_amp=self.use_amp,
             use_ema=self.use_ema,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
             use_compile=False,
             use_scheduler=self.use_scheduler,
             warmup_steps=self.warmup_steps,
@@ -569,22 +571,40 @@ class Pipeline:
     def _run_scone(self) -> torch.nn.Module:
         phi_model = self._build_model("ebm", "scone_phi_model_init", name="phi_model")
         psi_model = self._build_model("ebm", "scone_psi_model_init", name="psi_model")
-        self.logger.info(f"SCONE Dual Models deployed on: {self.device}")
+        self.logger.info(
+            f"SCONE Dual Models deployed on: {self.device} | Reference: {self.reference.name}"
+        )
+
+        self.dynamics = SCONEDynamics(
+            reference=self.reference,
+            ula_steps=self.cfg.model.get("ula_steps", 30),
+            ula_step_size=float(self.cfg.model.get("ula_step_size", 5e-3)),
+            eta_min=float(self.cfg.model.get("eta_min", 1e-4)),
+            infer_steps=self.cfg.model.get("scone_steps", 1000),
+            eta_max_infer=self.cfg.model.get("eta_max_infer", 5e-3),
+            eta_min_infer=self.cfg.model.get("eta_min_infer", 1e-4),
+            spatial_clip=self.cfg.model.get("spatial_clip", 10.0),
+            l2_reg=self.cfg.model.get("l2_reg", 1e-4),
+            gp_weight=self.cfg.model.get("gp_weight", 0.0),
+        )
 
         phi_opt = optim.AdamW(
             phi_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
         psi_opt = optim.AdamW(
             psi_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
 
         self.trainer = SCONETrainer(
             phi_model=phi_model,
             psi_model=psi_model,
+            dynamics=self.dynamics,
             dataset=self.train_dataset,
             batch_size=self.batch_size,
             phi_opt=phi_opt,
@@ -592,28 +612,30 @@ class Pipeline:
             metric_logger=self.metric_logger,
             seed=self.cfg.seed,
             device=self.device,
-            sigma=self.normalized_sigma,
-            reference=self.cfg.reference,
-            spatial_clip=self.cfg.model.get("spatial_clip", 0.0),
-            cold_start=self.cfg.model.get("cold_start", 0.0),
-            buffer_size=self.cfg.model.get("buffer_size", 0),
-            ula_steps=self.cfg.model.get("ula_steps", 30),
-            ula_step_size=self.cfg.model.get("ula_step_size", 5e-3),
-            eta_min=self.cfg.model.get("eta_min_infer", 1e-4),
-            l2_reg=self.cfg.model.get("l2_reg", 1e-4),
-            use_amp=self.cfg.use_amp,
-            use_ema=self.cfg.use_ema,
-            use_compile=False,  # Disable compile to protect double-autograd
+            buffer_size=self.cfg.model.get("buffer_size", 10000),
+            cold_start=self.cfg.model.get("cold_start", 0.02),
+            grad_clip=self.cfg.grad_clip,
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
+            use_compile=False,
+            use_scheduler=self.use_scheduler,
+            warmup_steps=self.warmup_steps,
+            min_lr_ratio=self.min_lr_ratio,
         )
 
-        # Configure plotting artifacts for SCONE
-        self.plot_kwargs = {"buffer_y": self.trainer.replay_buffer_y}
+        # Both buffers are eagerly allocated in SCONETrainer.__init__ and updated in-place
+        self.plot_kwargs = {
+            "buffer_x": self.trainer.replay_buffer_x,
+            "buffer_y": self.trainer.replay_buffer_y,
+        }
 
         gen_model, metrics = self.trainer.fit(
             epochs=self.cfg.epochs,
             save_per=self.cfg.model.get("save_interval", 500),
             eval_callback=self._eval_callback,
             eval_per=self.cfg.eval_per,
+            plot_epoch=self.cfg.plot_epoch,
         )
 
         return gen_model, metrics
