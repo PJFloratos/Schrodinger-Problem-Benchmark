@@ -171,17 +171,6 @@ class SCONETrainer(BaseTrainer):
                     gen=gen,
                     memory_format=self.memory_format,
                 )
-                # xc, yc = self.dynamics.sample_joint_ula(
-                #     phi_model=self.phi_model,
-                #     psi_model=self.psi_model,
-                #     x_init=xc,
-                #     y_init=yc,
-                #     gen=gen,
-                #     drop_last_noise=False,
-                #     memory_format=self.memory_format,
-                #     use_amp=False,
-                #     amp_dtype=self.amp_dtype,
-                # )
                 x_fake[cold_mask] = xc.to(dtype=x_fake.dtype)
                 y_fake[cold_mask] = yc.to(dtype=y_fake.dtype)
 
