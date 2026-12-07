@@ -2,21 +2,21 @@ name: "SCONE"
 type: "scone"
 
 # --- Training ULA (Short-Run Persistent Chains) ---
-ula_steps: 100
-ula_step_size: 1e-2 # 5e-3
+ula_steps: 35 # 100
+ula_step_size: 2e-2 # 5e-3
 eta_min: 3e-4 # 1e-3
 cold_start: 0.01
-buffer_size: 4096
+buffer_size: 8192
 
 # --- Inference ULA (Long-Run Sampling) ---
-scone_steps: 2000
-eta_max_infer: 2e-2 # 5e-2
-eta_min_infer: 2e-4 # 1e-3
+scone_steps: 1000
+eta_max_infer: 3e-2 # 5e-2
+eta_min_infer: 3e-4 # 1e-3
 
 # --- Regularization & Stability ---
 spatial_clip: 10.0
 l2_reg: 1e-4
-gp_weight: 1e-4
+gp_weight: 0.0
 
 # --- Runtime ---
 save_interval: 500
