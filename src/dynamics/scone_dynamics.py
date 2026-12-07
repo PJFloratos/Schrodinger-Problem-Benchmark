@@ -438,19 +438,43 @@ class SCONEDynamics(BaseDynamics):
                 pbar=pbar,
             )
 
-        # Unconditional joint sampling (x, y) ~ pi_{theta_1, theta_2}, returning y
-        x0, y0 = self.sample_reference_endpoints(
+        # # Unconditional joint sampling (x, y) ~ pi_{theta_1, theta_2}, returning y
+        # x0, y0 = self.sample_reference_endpoints(
+        #     batch_size=n_samples,
+        #     shape=shape,
+        #     device=device,
+        #     gen=g_init,
+        #     memory_format=memory_format,
+        # )
+        # _, y_gen = self.sample_joint_ula(
+        #     phi_model=phi_model,
+        #     psi_model=psi_model,
+        #     x_init=x0,
+        #     y_init=y0,
+        #     steps=n_steps,
+        #     eta_max=eta_max,
+        #     eta_min=eta_min,
+        #     gen=g_step,
+        #     drop_last_noise=drop_last_noise,
+        #     memory_format=memory_format,
+        #     use_amp=use_amp,
+        #     amp_dtype=amp_dtype,
+        #     pbar=pbar,
+        # )
+        # return y_gen
+
+        x0 = self.sample_prior(
             batch_size=n_samples,
             shape=shape,
             device=device,
             gen=g_init,
             memory_format=memory_format,
         )
-        _, y_gen = self.sample_joint_ula(
-            phi_model=phi_model,
+
+        return self.sample_conditional_ula(
             psi_model=psi_model,
-            x_init=x0,
-            y_init=y0,
+            x=x0,
+            y_init=None,
             steps=n_steps,
             eta_max=eta_max,
             eta_min=eta_min,
@@ -461,4 +485,3 @@ class SCONEDynamics(BaseDynamics):
             amp_dtype=amp_dtype,
             pbar=pbar,
         )
-        return y_gen
