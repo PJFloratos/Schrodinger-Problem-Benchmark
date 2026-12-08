@@ -14,7 +14,7 @@ eta_max_infer: 3e-3 # 5e-2 # 5e-2
 eta_min_infer: 3e-4 # 1e-3
 
 # --- Regularization & Stability ---
-spatial_clip: 100.0
+spatial_clip: 0.0
 l2_reg: 1e-3
 gp_weight: 1e-3
 
