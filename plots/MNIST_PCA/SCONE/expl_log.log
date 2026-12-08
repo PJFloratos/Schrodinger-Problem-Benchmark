@@ -1,0 +1,12 @@
+2026-12-08 13:04:37,959 	 pipeline.py 	 INFO 	 Initializing training pipeline for model type: SCONE
+2026-12-08 13:04:37,989 	 pipeline.py 	 INFO 	 [phi_model] init checksum: 76.9529102785
+2026-12-08 13:04:38,219 	 pipeline.py 	 INFO 	 [psi_model] init checksum: -29.4763971859
+2026-12-08 13:04:38,226 	 pipeline.py 	 INFO 	 SCONE Dual Models deployed on: cuda | Reference: matched_ou
+2026-12-08 13:15:21,379 	 pipeline.py 	 INFO 	 Initializing training pipeline for model type: SCONE
+2026-12-08 13:15:21,405 	 pipeline.py 	 INFO 	 [phi_model] init checksum: 76.9529102785
+2026-12-08 13:15:21,618 	 pipeline.py 	 INFO 	 [psi_model] init checksum: -29.4763971859
+2026-12-08 13:15:21,626 	 pipeline.py 	 INFO 	 SCONE Dual Models deployed on: cuda | Reference: matched_ou
+2026-12-08 13:25:52,173 	 scone_trainer.py 	 INFO 	      Epoch 10 | Phi Loss: -0.0326 | Psi Loss: -11.9673 |  FID: 0.008 | Prec: 0.825 | Rec: 0.421
+2026-12-08 13:36:22,424 	 scone_trainer.py 	 INFO 	      Epoch 20 | Phi Loss: -0.0714 | Psi Loss: -18.7110 |  FID: 0.008 | Prec: 0.920 | Rec: 0.488
+2026-12-08 13:46:48,470 	 scone_trainer.py 	 INFO 	      Epoch 30 | Phi Loss: -0.0802 | Psi Loss: -32.8750 |  FID: 0.008 | Prec: 0.900 | Rec: 0.570
+2026-12-08 13:57:16,416 	 scone_trainer.py 	 INFO 	      Epoch 40 | Phi Loss: -0.1294 | Psi Loss: -653.1985 |  FID: 0.018 | Prec: 0.636 | Rec: 0.332
