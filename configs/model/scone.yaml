@@ -5,17 +5,17 @@ type: "scone"
 ula_steps: 40 # 80
 ula_step_size: 3e-3           # 5e-3
 eta_min: 3e-4 # 1e-3
-cold_start: 0.03 # 0.01
-buffer_size: 8192 # 4096
+cold_start: 0.005 # 0.01
+buffer_size: 10000 # 4096
 
 # --- Inference ULA (Long-Run Sampling) ---
-scone_steps: 1500 # 2500
-eta_max_infer: 5e-3 # 5e-2 # 5e-2
+scone_steps: 2000 # 2500
+eta_max_infer: 3e-3 # 5e-2 # 5e-2
 eta_min_infer: 3e-4 # 1e-3
 
 # --- Regularization & Stability ---
-spatial_clip: 0.0
-l2_reg: 5e-4
+spatial_clip: 100.0
+l2_reg: 1e-3
 gp_weight: 1e-3
 
 # --- Runtime ---
