@@ -3,7 +3,7 @@ type: "lightsbm"
 
 
 # Gaussian Mixture Potential Parameters
-n_potentials: 2000 # 1000
+n_potentials: 2000 # 1000 (increase it for better FID)
 S_diagonal_init: 0.03 # 0.2
 max_S_scale: 0.05 # 0.2
 init_from_dataset: true
