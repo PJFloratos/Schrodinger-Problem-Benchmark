@@ -1,7 +1,7 @@
 name: "SwissRoll"   # in [SwissRoll, Moons, Checkerboard, 8Gaussians, Gaussian]
 type: "swiss_roll"   # in [swiss_roll, moons, checkerboard, 8gaussians, gaussian]
 
-normalize: true
+normalize: false
 
 input_dim: 2
 train_samples: 10000

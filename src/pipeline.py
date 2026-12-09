@@ -6,7 +6,13 @@ from src.dynamics.references import (
     OUReference,
     MatchedOUReference,
 )
-from src.dynamics import BaseDynamics, CGMDynamics, EBMDynamics, SCONEDynamics
+from src.dynamics import (
+    BaseDynamics,
+    CGMDynamics,
+    EBMDynamics,
+    SCONEDynamics,
+    LightSBMDynamics,
+)
 from src.training import (
     Trainer,
     IPFTrainer,
@@ -179,8 +185,6 @@ class Pipeline:
             dynamics=self.dynamics,
             log=True,
             use_amp=self.cfg.use_amp,
-            cfg=self.cfg,
-            visualize=visualize,
             num_samples=self.cfg.eval_gen_samples,
             plot_kwargs=self.plot_kwargs,
         )
@@ -220,6 +224,8 @@ class Pipeline:
             return self._run_fbsde()
         elif self.cfg.model.type == "iam":
             return self._run_iam()
+        elif self.cfg.model.type == "lightsbm":
+            return self._run_lightsbm()
         elif self.cfg.model.type == "cgm":
             return self._run_cgm(coupling="independent")
         elif self.cfg.model.type == "cgm_ot":
@@ -262,8 +268,10 @@ class Pipeline:
         if model_type == "lightsbm":
             return LightSBM, {
                 "dim": flat_dim,
-                "n_potentials": self.cfg.model.get("n_potentials", 1000),
-                "epsilon": self.normalized_sigma**2,
+                "reference": self.reference,
+                "n_potentials": int(self.cfg.model.get("n_potentials", 1000)),
+                "S_diagonal_init": float(self.cfg.model.get("S_diagonal_init", 0.1)),
+                "eps_t": float(self.cfg.model.get("eps_t", 1e-5)),
             }
 
         if is_image:
@@ -333,6 +341,78 @@ class Pipeline:
             model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=True if self.device.type == "cuda" else False,
+        )
+
+        self.trainer = Trainer(
+            model=model,
+            dynamics=self.dynamics,
+            dataset=self.train_dataset,
+            batch_size=self.batch_size,
+            opt=opt,
+            metric_logger=self.metric_logger,
+            seed=self.cfg.seed,
+            device=self.device,
+            grad_clip=self.cfg.grad_clip,
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
+            use_compile=self.use_compile,
+            use_scheduler=self.use_scheduler,
+            warmup_steps=self.warmup_steps,
+            min_lr_ratio=self.min_lr_ratio,
+        )
+
+        gen_model, metrics = self.trainer.fit(
+            epochs=self.cfg.epochs,
+            save_per=self.cfg.model.get("save_interval", 500),
+            save_path=self.cfg.models_path,
+            eval_callback=self._eval_callback,
+            eval_per=self.cfg.eval_per,
+            plot_epoch=self.cfg.plot_epoch,
+        )
+
+        return gen_model, metrics
+
+    def _run_lightsbm(self) -> Tuple[torch.nn.Module, Dict[str, float]]:
+        model = self._build_model(
+            "lightsbm",
+            "lightsbm_model_init",
+            name="lightsbm_model",
+        )
+
+        # Initialize mixture centers r_k from training samples before Trainer snapshots EMA
+        if self.cfg.model.get("init_from_dataset", True):
+            init_gen = torch.Generator().manual_seed(
+                derive_seed(self.cfg.seed, "lightsbm_init")
+            )
+            model.init_from_dataset(self.train_dataset, gen=init_gen)
+
+        self.logger.info(
+            f"LightSBM Model deployed on: {self.device} | Reference: {self.reference.name}"
+        )
+
+        coupling = self.cfg.model.get("coupling", None)
+        if coupling is not None:
+            use_ot = str(coupling).lower() != "independent"
+        else:
+            use_ot = bool(self.cfg.model.get("use_ot", True))
+
+        self.dynamics = LightSBMDynamics(
+            reference=self.reference,
+            steps=int(self.cfg.model.get("sim_steps", self.cfg.eval_sim_steps)),
+            t_end=1.0,
+            use_ot=use_ot,
+            ot_method=str(self.cfg.model.get("ot_method", "exact")),
+            eps_t=float(self.cfg.model.get("eps_t", 1e-4)),
+            exact_sample=bool(self.cfg.model.get("exact_sample", False)),
+        )
+
+        lightsbm_lr = float(self.cfg.model.get("learning_rate", self.learning_rate))
+        opt = optim.AdamW(
+            model.parameters(),
+            lr=lightsbm_lr,
+            weight_decay=self.weight_decay,
             fused=True if self.device.type == "cuda" else False,
         )
 

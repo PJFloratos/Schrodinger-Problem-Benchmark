@@ -1,6 +1,6 @@
 defaults:
   - dataset: mnist_pca
-  - model: scone
+  - model: lightsbm
   - _self_
 
 
@@ -9,7 +9,7 @@ seed: 999
 eval_seed: 9999
 device: "cuda"
 use_amp: false
-use_ema: true
+use_ema: false
 ema_mu: 0.99 # 0.999
 use_compile: false
 
@@ -22,9 +22,9 @@ gamma: 1.0
 
 
 # --- Training ---
-epochs: 200
-batch_size: 256 # 512
-learning_rate: 2e-4
+epochs: 5000
+batch_size: 512
+learning_rate: 1e-3
 weight_decay: 1e-4
 grad_clip: 1.0
 use_scheduler: true
@@ -41,9 +41,9 @@ eval_gen_samples: 2000
 
 
 # --- Model Architectures ---
-hidden_dim: 512 # 128
-time_dim: 128 # 64
-num_blocks: 6 # 4
+hidden_dim: 512
+time_dim: 128
+num_blocks: 4
 dropout: 0.0
 use_fourier: false
 fourier_scale: 0.1

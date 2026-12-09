@@ -1,12 +1,28 @@
 name: "LSBM"
 type: "lightsbm"
 
-n_potentials: 10000
-sim_steps: 200
-save_interval: 500
 
-# These override the global defaults in main.yaml
+# Gaussian Mixture Potential Parameters
+n_potentials: 500 # 1000
+S_diagonal_init: 0.5 # 0.2
+init_from_dataset: true
+
+
+# Bridge Matching & Coupling Dynamics
+coupling: "independent"      # "minibatch" or "independent"
+ot_method: "exact"         # "exact" (Hungarian) or "greedy" (GPU)
+eps_t: 1e-3
+
+
+# Sampling & Discretization
+sim_steps: 200
+exact_sample: true        # false: integrate controlled SDE | true: 1-step exact sampling via pi_theta(x_1|x_0)
+
+
+# Training Overrides (override global defaults in main.yaml)
 use_compile: false
 use_amp: false
 use_ema: false
 weight_decay: 0.0
+
+save_interval: 500

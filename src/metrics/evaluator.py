@@ -158,15 +158,18 @@ class Evaluator:
         )
 
         # 4. Compute Metrics
-        nfe = int(
-            self.solver_kwargs.get(
-                "ebm_steps",
+        if getattr(dynamics, "exact_sample", False):
+            nfe = 1
+        else:
+            nfe = int(
                 self.solver_kwargs.get(
-                    "scone_steps",
-                    getattr(dynamics, "infer_steps", self.sde_steps),
-                ),
+                    "ebm_steps",
+                    self.solver_kwargs.get(
+                        "scone_steps",
+                        getattr(dynamics, "infer_steps", self.sde_steps),
+                    ),
+                )
             )
-        )
         results = {
             "eval_samples": n_eval,
             "eval_NFEs": nfe,

@@ -125,7 +125,10 @@ def _build_experiment_signature(cfg: DictConfig) -> str:
         parts.append(f"{sim_steps}ss")
     elif m_type == "lightsbm":
         parts.append(f"{cfg.model.get('n_potentials', 0)}p")
-        parts.append(f"{sim_steps}ss")
+        if cfg.model.get("exact_sample", False):
+            parts.append("exact")
+        else:
+            parts.append(f"{sim_steps}ss")
     elif m_type in ["ebm", "scone"]:
         parts.append(f"{cfg.model.get('ula_steps', 0)}ula")
         parts.append(f"{cfg.model.get('ula_step_size', 0)}ss")
