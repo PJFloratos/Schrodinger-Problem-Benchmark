@@ -271,6 +271,7 @@ class Pipeline:
                 "reference": self.reference,
                 "n_potentials": int(self.cfg.model.get("n_potentials", 1000)),
                 "S_diagonal_init": float(self.cfg.model.get("S_diagonal_init", 0.1)),
+                "max_S_scale": self.cfg.model.get("max_S_scale", None),
                 "eps_t": float(self.cfg.model.get("eps_t", 1e-5)),
             }
 
@@ -382,7 +383,8 @@ class Pipeline:
         )
 
         # Initialize mixture centers r_k from training samples before Trainer snapshots EMA
-        if self.cfg.model.get("init_from_dataset", True):
+        init_from_dataset = bool(self.cfg.model.get("init_from_dataset", True))
+        if init_from_dataset:
             init_gen = torch.Generator().manual_seed(
                 derive_seed(self.cfg.seed, "lightsbm_init")
             )
@@ -409,8 +411,28 @@ class Pipeline:
         )
 
         lightsbm_lr = float(self.cfg.model.get("learning_rate", self.learning_rate))
+        r_lr_ratio = float(
+            self.cfg.model.get("r_lr_ratio", 0.0 if init_from_dataset else 1.0)
+        )
+        if r_lr_ratio <= 0.0:
+            model.r.requires_grad_(False)
+            param_groups = [
+                {
+                    "params": [model.log_alpha, model.S_log_diagonal_matrix],
+                    "lr": lightsbm_lr,
+                }
+            ]
+        else:
+            param_groups = [
+                {
+                    "params": [model.log_alpha, model.S_log_diagonal_matrix],
+                    "lr": lightsbm_lr,
+                },
+                {"params": [model.r], "lr": r_lr_ratio * lightsbm_lr},
+            ]
+
         opt = optim.AdamW(
-            model.parameters(),
+            param_groups,
             lr=lightsbm_lr,
             weight_decay=self.weight_decay,
             fused=True if self.device.type == "cuda" else False,

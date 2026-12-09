@@ -5,6 +5,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import Dataset
 
+import math
 from typing import Optional
 
 
@@ -26,6 +27,7 @@ class LightSBM(nn.Module):
         n_potentials: int = 50,
         model_type: str = "lightsbm",
         S_diagonal_init: float = 0.1,
+        max_S_scale: Optional[float] = None,
         eps_t: float = 1e-5,
     ):
         super().__init__()
@@ -34,6 +36,9 @@ class LightSBM(nn.Module):
         self.dim = int(dim)
         self.n_potentials = int(n_potentials)
         self.eps_t = float(eps_t)
+        self.max_log_S = (
+            math.log(float(max_S_scale)) if max_S_scale is not None else None
+        )
 
         # 1. Mixture weights (a_k): parameterized in log-space
         self.log_alpha = nn.Parameter(
@@ -59,6 +64,12 @@ class LightSBM(nn.Module):
         if val.ndim == 0:
             return val.expand(batch_size)
         return val.reshape(batch_size)
+
+    def _S_log_diag(self) -> torch.Tensor:
+        s_log = self.S_log_diagonal_matrix.float()
+        if self.max_log_S is not None:
+            s_log = s_log.clamp(max=self.max_log_S)
+        return s_log
 
     def init_from_dataset(
         self,

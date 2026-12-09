@@ -3,9 +3,11 @@ type: "lightsbm"
 
 
 # Gaussian Mixture Potential Parameters
-n_potentials: 500 # 1000
-S_diagonal_init: 0.5 # 0.2
+n_potentials: 2000 # 1000
+S_diagonal_init: 0.03 # 0.2
+max_S_scale: 0.05 # 0.2
 init_from_dataset: true
+r_lr_ratio: 0.0 # 1.0
 
 
 # Bridge Matching & Coupling Dynamics
@@ -20,9 +22,10 @@ exact_sample: true        # false: integrate controlled SDE | true: 1-step exact
 
 
 # Training Overrides (override global defaults in main.yaml)
+learning_rate: 1e-3
 use_compile: false
 use_amp: false
-use_ema: false
+use_ema: true
 weight_decay: 0.0
 
 save_interval: 500

@@ -1,5 +1,5 @@
 defaults:
-  - dataset: mnist_pca
+  - dataset: toy2d
   - model: lightsbm
   - _self_
 
@@ -28,7 +28,7 @@ learning_rate: 1e-3
 weight_decay: 1e-4
 grad_clip: 1.0
 use_scheduler: true
-warmup_steps: 200
+warmup_steps: 50
 min_lr_ratio: 0.01
 
 
@@ -43,7 +43,7 @@ eval_gen_samples: 2000
 # --- Model Architectures ---
 hidden_dim: 512
 time_dim: 128
-num_blocks: 4
+num_blocks: 6
 dropout: 0.0
 use_fourier: false
 fourier_scale: 0.1
