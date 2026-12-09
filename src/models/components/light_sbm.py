@@ -199,9 +199,9 @@ class LightSBM(nn.Module):
         probs = torch.softmax(log_tilde_alpha, dim=-1)  # (B, K)
         if gen is not None and gen.device != probs.device:
             mix_idx = (
-                torch.multinomial(probs.cpu(), 1, generator=gen)
-                .squeeze(-1)
+                torch.multinomial(probs.to(gen.device), 1, generator=gen)
                 .to(device=device)
+                .squeeze(-1)
             )
         else:
             mix_idx = torch.multinomial(probs, 1, generator=gen).squeeze(-1)  # (B,)
