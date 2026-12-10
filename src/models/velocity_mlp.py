@@ -32,7 +32,10 @@ class VelocityMLP(nn.Module):
                 dim=time_dim, scale=10.0, max_period=10.0
             )
         else:
-            self.time_embed = SinusoidalTimeEmbedding(dim=time_dim)
+            # self.time_embed = SinusoidalTimeEmbedding(dim=time_dim)
+            self.time_embed = SinusoidalTimeEmbedding(
+                dim=time_dim, scale=1000.0, max_period=10000.0
+            )
 
         self.time_encoder = nn.Sequential(
             nn.Linear(time_dim, hidden),
@@ -65,7 +68,7 @@ class VelocityMLP(nn.Module):
         )
 
         # 4. Output Head
-        self.out_norm = nn.LayerNorm(hidden)
+        # self.out_norm = nn.LayerNorm(hidden)
         self.out_act = nn.SiLU()
         self.out_proj = nn.Linear(hidden, 1 if model_type == "iam" else d)
 
@@ -77,7 +80,8 @@ class VelocityMLP(nn.Module):
         for block in self.blocks:
             h = block(h, temb)
 
-        return self.out_proj(self.out_act(self.out_norm(h)))
+        # return self.out_proj(self.out_act(self.out_norm(h)))
+        return self.out_proj(self.out_act(h))
 
 
 class EnergyMLP(nn.Module):

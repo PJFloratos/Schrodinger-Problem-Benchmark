@@ -194,6 +194,7 @@ class IPFTrainer(BaseTrainer):
             range(self.num_cache_batches),
             ascii=True,
             leave=False,
+            position=0,
             desc=f"Simulating {direction.upper()} Cache",
         ):
             if is_forward:
