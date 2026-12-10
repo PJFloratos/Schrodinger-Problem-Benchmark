@@ -10,3 +10,4 @@ from src.dynamics.ebm_dynamics import EBMDynamics
 from src.dynamics.cgm_dynamics import CGMDynamics
 from src.dynamics.scone_dynamics import SCONEDynamics
 from src.dynamics.lightsbm_dynamics import LightSBMDynamics
+from src.dynamics.ipf_dynamics import IPFDynamics

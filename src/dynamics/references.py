@@ -341,6 +341,9 @@ class BrownianReference(ReferenceProcess):
     def r0_std(self) -> float:
         return self._sigma_0
 
+    def __str__(self):
+        return f"Brownian Motion (sigma={self._sigma})"
+
 
 class OUReference(ReferenceProcess):
     """
@@ -390,6 +393,9 @@ class OUReference(ReferenceProcess):
     @property
     def r0_std(self) -> float:
         return 1.0
+
+    def __str__(self):
+        return f"VP-OU (gamma={self.gamma})"
 
 
 class MatchedOUReference(ReferenceProcess):
@@ -550,3 +556,6 @@ class MatchedOUReference(ReferenceProcess):
     @property
     def r0_std(self) -> float:
         return self._std
+
+    def __str__(self):
+        return f"Matched-OU (gamma={self.gamma})"

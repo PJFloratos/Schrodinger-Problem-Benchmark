@@ -12,6 +12,7 @@ from src.dynamics import (
     EBMDynamics,
     SCONEDynamics,
     LightSBMDynamics,
+    IPFDynamics,
 )
 from src.training import (
     Trainer,
@@ -326,7 +327,7 @@ class Pipeline:
             name=f"{self.cfg.model.type}-model",
         )
         self.logger.info(
-            f"CGM ({coupling}) Model deployed on: {self.device} | Reference: {self.reference.name}"
+            f"CGM ({coupling}) Model deployed on: {self.device} | Reference: {self.reference}"
         )
 
         self.dynamics = CGMDynamics(
@@ -391,7 +392,7 @@ class Pipeline:
             model.init_from_dataset(self.train_dataset, gen=init_gen)
 
         self.logger.info(
-            f"LightSBM Model deployed on: {self.device} | Reference: {self.reference.name}"
+            f"LightSBM Model deployed on: {self.device} | Reference: {self.reference}"
         )
 
         coupling = self.cfg.model.get("coupling", None)
@@ -471,36 +472,51 @@ class Pipeline:
     def _run_ipf(self) -> torch.nn.Module:
         f_model = self._build_model("sde", "ipf_f_model_init", name="f_model")
         b_model = self._build_model("sde", "ipf_b_model_init", name="b_model")
-        self.logger.info(f"IPF Models deployed on: {self.device}")
+
+        self.logger.info(
+            f"IPF Models deployed on: {self.device} | Reference: {self.reference}"
+        )
+
+        self.dynamics = IPFDynamics(
+            reference=self.reference,
+            steps=int(self.cfg.model.get("sim_steps", 200)),
+            t_end=1.0,
+            schedule=str(self.cfg.model.get("schedule", "uniform")),
+        )
 
         f_opt = optim.AdamW(
             f_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
         b_opt = optim.AdamW(
             b_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
 
         self.trainer = IPFTrainer(
             forward_model=f_model,
             backward_model=b_model,
+            dynamics=self.dynamics,
             dataset=self.train_dataset,
             forward_opt=f_opt,
             backward_opt=b_opt,
             device=self.device,
             metric_logger=self.metric_logger,
             seed=self.cfg.seed,
-            sigma=self.normalized_sigma,
             batch_size=self.batch_size,
-            sde_steps=self.cfg.model.get("sim_steps", 200),
             num_cache_batches=self.cfg.model.get("num_cache_batches", 10),
-            grad_clip=self.cfg.grad_clip,
             refresh_every=self.cfg.model.get("refresh_every", 500),
-            use_amp=self.cfg.use_amp,
-            use_ema=self.cfg.use_ema,
+            lr_decay=bool(self.cfg.model.get("lr_decay", True)),
+            lr_final_ratio=float(self.cfg.model.get("lr_final_ratio", 0.05)),
+            grad_clip=self.cfg.grad_clip,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
+            use_compile=self.use_compile,
         )
 
         gen_model, metrics = self.trainer.fit(
@@ -510,6 +526,8 @@ class Pipeline:
             save_path=self.cfg.models_path,
             eval_callback=self._eval_callback,
             eval_per=self.cfg.eval_per,
+            use_wrapper=bool(self.cfg.model.get("use_wrapper", False)),
+            eval_forward=bool(self.cfg.model.get("eval_forward", False)),
         )
 
         return gen_model, metrics
@@ -610,7 +628,7 @@ class Pipeline:
     def _run_ebm(self) -> torch.nn.Module:
         model = self._build_model("ebm", "ebm_model_init", name="ebm_model")
         self.logger.info(
-            f"EBM Model deployed on: {self.device} | Reference: {self.reference.name}"
+            f"EBM Model deployed on: {self.device} | Reference: {self.reference}"
         )
 
         self.dynamics = EBMDynamics(
@@ -674,7 +692,7 @@ class Pipeline:
         phi_model = self._build_model("ebm", "scone_phi_model_init", name="phi_model")
         psi_model = self._build_model("ebm", "scone_psi_model_init", name="psi_model")
         self.logger.info(
-            f"SCONE Dual Models deployed on: {self.device} | Reference: {self.reference.name}"
+            f"SCONE Dual Models deployed on: {self.device} | Reference: {self.reference}"
         )
 
         self.dynamics = SCONEDynamics(

@@ -104,11 +104,15 @@ def sin2_time_grid(
 def quadratic_time_grid(
     steps: int,
     device: torch.device,
+    reverse: bool = True,
+    include_endpoint: bool = False,
     t0: float = 1e-4,
 ) -> torch.Tensor:
-    """Descending quadratic schedule from t=1 down to t=t0 (for SB-FBSDE)."""
-    u = torch.linspace(0.0, 1.0, steps, device=device)
-    return torch.flip(t0 + (1.0 - t0) * (u**2), dims=[0])
+    """Quadratic schedule clustering points near t0 (descending by default for SB-FBSDE)"""
+    n_pts = steps + 1 if include_endpoint else steps
+    u = torch.linspace(0.0, 1.0, n_pts, device=device)
+    grid = t0 + (1.0 - t0) * (u**2)
+    return torch.flip(grid, dims=[0]) if reverse else grid
 
 
 # ======================================================================

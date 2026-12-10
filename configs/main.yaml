@@ -1,6 +1,6 @@
 defaults:
   - dataset: mnist_pca
-  - model: lightsbm
+  - model: ipf
   - _self_
 
 
@@ -9,34 +9,34 @@ seed: 999
 eval_seed: 9999
 device: "cuda"
 use_amp: false
-use_ema: false
-ema_mu: 0.99 # 0.999
+use_ema: true
+ema_mu: 0.998 # 0.999
 use_compile: false
 
 
 # --- Physics ---
-reference: "matched_ou"   # in [brownian, ou, matched_ou]
+reference: "brownian"   # in [brownian, ou, matched_ou]
 sigma: 1.0
 sigma_0: 1.0
 gamma: 1.0
 
 
 # --- Training ---
-epochs: 5000
+epochs: 50
 batch_size: 512
-learning_rate: 1e-3
+learning_rate: 5e-4
 weight_decay: 1e-4
-grad_clip: 1.0
-use_scheduler: true
+grad_clip: 2.0
+use_scheduler: false
 warmup_steps: 50
 min_lr_ratio: 0.01
 
 
 # --- Evaluation ---
-eval_per: 10
+eval_per: 2
 plot_epoch: True
 save_interval: 500
-eval_sim_steps: 200
+eval_sim_steps: 80
 eval_gen_samples: 2000
 
 
@@ -44,7 +44,7 @@ eval_gen_samples: 2000
 hidden_dim: 512
 time_dim: 128
 num_blocks: 6
-dropout: 0.0
+dropout: 0
 use_fourier: false
 fourier_scale: 0.1
 

@@ -1,8 +1,21 @@
 name: "IPF"
 type: "ipf"
 
-sim_steps: 50
-num_iter: 3000
-refresh_every: 500
+
+# SDE Discretization (DSBDynamics)
+sim_steps: 80
+schedule: "quadratic"    # "uniform" | "sin2" | "quadratic"
+
+
+# IPF Optimization & Trajectory Cache (IPFTrainer)
+num_iter: 5000
 num_cache_batches: 10
+refresh_every: 500
+lr_decay: true
+lr_final_ratio: 0.05
+
+
+# Evaluation & Checkpointing
+use_wrapper: false     # Pack (f, b) into IterWrapper (enables eval_loss & bidirectional sampling)
+eval_forward: false
 save_interval: 500
