@@ -352,6 +352,150 @@ class IPFTrainer(BaseTrainer):
 
         return (total_loss / max(num_iter, 1)).item()
 
+    @torch.no_grad()
+    def _run_iter1_diagnostic(
+        self,
+        b_eval: nn.Module,
+        save_dir: Optional[str] = None,
+    ) -> None:
+        """
+        Iteration-1 diagnostic separating:
+          1. Test A vs Test B: in-distribution X_1^{(0)} (radius ~17) vs prior N(0, I_d) (radius ~12)
+          2. Time- & PCA-sliced drift variance explained across [0, 1] and PCs [0:20] vs [20:d]
+        """
+        import os
+        from torchvision.utils import save_image
+
+        b_eval.eval()
+        ref = self.dynamics.reference
+        n_diag = min(64, self.batch_size)
+        out_dir = save_dir if save_dir is not None else "."
+        os.makedirs(out_dir, exist_ok=True)
+
+        # 1. Sample real whitened PCA vectors X_0 (expected L2 norm ~ sqrt(d) = 12.0)
+        x0_real = self._next_data()[:n_diag]
+        real_norm = x0_real.flatten(1).norm(dim=1).mean().item()
+
+        # 2. Test A: Start reverse SDE from in-distribution forward endpoints X_1^{(0)} ~ R_{1|0}(. | X_0)
+        x1_from_data = ref.sample_conditional(
+            x_s=x0_real,
+            s=0.0,
+            t=self.dynamics.t_end,
+            gen=self.probe_gen,
+            memory_format=self.memory_format,
+        )
+        rec_in_dist = self.dynamics.generate(
+            model=b_eval,
+            x_init=x1_from_data,
+            is_forward=False,
+            device=self.device,
+            batch_size=n_diag,
+            verbose=False,
+            step_seed=derive_seed(self.seed, "diag_test_a"),
+            use_amp=self.use_amp,
+        )
+
+        # 3. Test B: Start reverse SDE from standard prior R_0 = N(0, I_d)
+        x1_prior = self.dynamics.sample_prior(
+            batch_size=n_diag,
+            shape=self.data_shape,
+            device=self.device,
+            gen=self.probe_gen,
+            memory_format=self.memory_format,
+        )
+        rec_prior = self.dynamics.generate(
+            model=b_eval,
+            x_init=x1_prior,
+            is_forward=False,
+            device=self.device,
+            batch_size=n_diag,
+            verbose=False,
+            step_seed=derive_seed(self.seed, "diag_test_b"),
+            use_amp=self.use_amp,
+        )
+
+        # 4. Quantitative shell radii & denoising MSE diagnostics
+        x1_data_norm = x1_from_data.flatten(1).norm(dim=1).mean().item()
+        x1_prior_norm = x1_prior.flatten(1).norm(dim=1).mean().item()
+        rec_a_norm = rec_in_dist.flatten(1).norm(dim=1).mean().item()
+        rec_b_norm = rec_prior.flatten(1).norm(dim=1).mean().item()
+
+        mse_before = (x1_from_data - x0_real).pow(2).mean().item()
+        mse_test_a = (rec_in_dist - x0_real).pow(2).mean().item()
+
+        self.logger.info(
+            f"[Diag Iter 1] Norms | Real X0: {real_norm:.2f} | "
+            f"X1_data: {x1_data_norm:.2f} -> RecA: {rec_a_norm:.2f} (coord MSE {mse_before:.3f} -> {mse_test_a:.3f}) | "
+            f"X1_prior: {x1_prior_norm:.2f} -> RecB: {rec_b_norm:.2f}"
+        )
+
+        # 5. Save side-by-side decoded image grids if dataset supports decode()
+        if hasattr(self.dataset, "decode"):
+            save_image(
+                self.dataset.decode(x0_real),
+                os.path.join(out_dir, "diag_iter1_real.png"),
+                nrow=8,
+            )
+            save_image(
+                self.dataset.decode(rec_in_dist),
+                os.path.join(out_dir, "diag_iter1_testA_in_dist.png"),
+                nrow=8,
+            )
+            save_image(
+                self.dataset.decode(rec_prior),
+                os.path.join(out_dir, "diag_iter1_testB_prior.png"),
+                nrow=8,
+            )
+
+        # 6. Check drift target variance explained (1 - MSE / E[||u*||^2]) across time & PCA slices
+        # For b_model == 0, gain = 0.0; for optimal Gaussian drift under Brownian(1), gain = t / (1 + t).
+        for t_val in (0.02, 0.30, 0.85):
+            t_tensor = torch.full(
+                (n_diag, 1), t_val, device=self.device, dtype=x0_real.dtype
+            )
+            x_t = ref.sample_conditional(
+                x_s=x0_real, s=0.0, t=t_val, gen=self.probe_gen
+            )
+            cond_score = ref.conditional_score(x_t=x_t, x_s=x0_real, s=0.0, t=t_tensor)
+            sigma_sq = ref._time(ref.sigma_sq(t_tensor), x_t)
+            u_star = (
+                -self.dynamics.reference_drift(x_t, t_tensor) + sigma_sq * cond_score
+            )
+
+            with torch.autocast(
+                device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
+            ):
+                u_pred = b_eval(x_t, t_tensor).float()
+
+            err_sq = (u_pred - u_star).pow(2)
+            ref_sq = u_star.pow(2)
+            gain_all = (
+                1.0
+                - (
+                    err_sq.sum(dim=1).mean() / ref_sq.sum(dim=1).mean().clamp_min(1e-8)
+                ).item()
+            )
+            gain_top20 = (
+                1.0
+                - (
+                    err_sq[:, :20].sum(dim=1).mean()
+                    / ref_sq[:, :20].sum(dim=1).mean().clamp_min(1e-8)
+                ).item()
+            )
+            gain_tail = (
+                1.0
+                - (
+                    err_sq[:, 20:].sum(dim=1).mean()
+                    / ref_sq[:, 20:].sum(dim=1).mean().clamp_min(1e-8)
+                ).item()
+            )
+
+            self.logger.info(
+                f"[Diag Iter 1] t={t_val:.2f} Drift Gain | All: {gain_all:+.3f} | "
+                f"PCs 0..20: {gain_top20:+.3f} | PCs 20..144: {gain_tail:+.3f} "
+                f"(Gaussian baseline: {t_val / (1.0 + t_val):.3f})"
+            )
+
     # ------------------------------------------------------------------
     # Outer IPF Loop
     # ------------------------------------------------------------------
@@ -426,6 +570,9 @@ class IPFTrainer(BaseTrainer):
 
             qual_str = self._format_eval_str(b_metrics, _run_eval, prefix="B-")
             _log(f"Iteration {n} (Backward) | B-Loss: {b_loss:.4f} | {qual_str}")
+
+            if n == 1:
+                self._run_iter1_diagnostic(b_eval, save_dir=save_path)
 
             # ==========================================
             # Phase 2: Simulate Backward -> Train Forward

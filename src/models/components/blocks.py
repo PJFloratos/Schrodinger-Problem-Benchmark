@@ -56,13 +56,20 @@ class MLPResBlock(nn.Module):
         self.act = nn.SiLU()
 
         # Zero-init output projection so blocks start as identity mappings
-        nn.init.zeros_(self.fc2.weight)
+        # nn.init.zeros_(self.fc2.weight)
+        nn.init.normal_(self.fc2.weight, std=1e-3)
         nn.init.zeros_(self.fc2.bias)
 
+    # def forward(self, x: torch.Tensor, t_emb: torch.Tensor) -> torch.Tensor:
+    #     h = self.fc1(self.act(self.norm1(x)))
+    #     h = h + self.act(self.time_mlp(t_emb))
+    #     h = self.fc2(self.dropout(self.act(self.norm2(h))))
+    #     return x + h
     def forward(self, x: torch.Tensor, t_emb: torch.Tensor) -> torch.Tensor:
         h = self.fc1(self.act(self.norm1(x)))
-        h = h + self.act(self.time_mlp(t_emb))
-        h = self.fc2(self.dropout(self.act(self.norm2(h))))
+        scale, shift = self.time_mlp(self.act(t_emb)).chunk(2, dim=-1)
+        h = self.norm2(h) * (1.0 + scale) + shift
+        h = self.fc2(self.dropout(self.act(h)))
         return x + h
 
 
