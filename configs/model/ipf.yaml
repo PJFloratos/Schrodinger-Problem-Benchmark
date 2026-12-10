@@ -4,15 +4,15 @@ type: "ipf"
 
 # SDE Discretization (DSBDynamics)
 sim_steps: 80
-schedule: "quadratic"    # "uniform" | "sin2" | "quadratic"
+schedule: "sin2"    # "uniform" | "sin2" | "quadratic"
 
 
 # IPF Optimization & Trajectory Cache (IPFTrainer)
-num_iter: 5000
-num_cache_batches: 10
-refresh_every: 500
+num_iter: 12000
+num_cache_batches: 15
+refresh_every: 1200
 lr_decay: true
-lr_final_ratio: 0.05
+lr_final_ratio: 0.1
 
 
 # Evaluation & Checkpointing

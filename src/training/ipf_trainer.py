@@ -198,8 +198,10 @@ class IPFTrainer(BaseTrainer):
             desc=f"Simulating {direction.upper()} Cache",
         ):
             if is_forward:
-                x = self._next_data()
+                x0 = self._next_data()
+                x = x0
             else:
+                x0 = None
                 x = self.dynamics.sample_prior(
                     batch_size=self.batch_size,
                     shape=self.data_shape,
@@ -213,14 +215,39 @@ class IPFTrainer(BaseTrainer):
                 t_curr = float(grid[i].item())
                 t_next = float(grid[i + 1].item())
 
-                x_next, t_next_tensor, target = self.dynamics.simulate_step(
-                    x=x,
-                    drift_fn=_get_drift,
-                    t_curr=t_curr,
-                    t_next=t_next,
-                    gen=self.noise_gen,
-                    memory_format=self.memory_format,
-                )
+                if use_reference:
+                    t_next_tensor = torch.full(
+                        (b_size, 1), t_next, device=x.device, dtype=x.dtype
+                    )
+                    x_next = self.dynamics.reference.sample_conditional(
+                        x_s=x,
+                        s=t_curr,
+                        t=t_next,
+                        gen=self.noise_gen,
+                        memory_format=self.memory_format,
+                    )
+                    cond_score = self.dynamics.reference.conditional_score(
+                        x_t=x_next,
+                        x_s=x0,
+                        s=0.0,
+                        t=t_next_tensor,
+                    )
+                    sigma_sq = self.dynamics.reference._time(
+                        self.dynamics.reference.sigma_sq(t_next_tensor), x_next
+                    )
+                    target = (
+                        -self.dynamics.reference_drift(x_next, t_next_tensor)
+                        + sigma_sq * cond_score
+                    )
+                else:
+                    x_next, t_next_tensor, target = self.dynamics.simulate_step(
+                        x=x,
+                        drift_fn=_get_drift,
+                        t_curr=t_curr,
+                        t_next=t_next,
+                        gen=self.noise_gen,
+                        memory_format=self.memory_format,
+                    )
 
                 X_cache[idx : idx + b_size] = x_next
                 T_cache[idx : idx + b_size] = t_next_tensor
