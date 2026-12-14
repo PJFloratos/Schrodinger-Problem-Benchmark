@@ -1,14 +1,24 @@
 name: "IMF"
 type: "imf"
 
-# sim_steps: 50
-# num_iter: 5000
-# refresh_every: 500
-# num_cache_batches: 10
-# save_interval: 500
 
-sim_steps: 30
-num_iter: 100
-refresh_every: 400
+# SDE Discretization & Bridge Matching (IMFDynamics)
+sim_steps: 40          # 50 | 200
+schedule: "sin2"    # "uniform" | "sin2" (clusters steps near t=0 and t=1)
+eps: 1e-4              # Endpoint truncation: t ~ U[eps, 1 - eps]
+
+
+# IMF Optimization & Endpoint Pair Cache (IMFTrainer)
+num_iter: 1000  # 500 1000
 num_cache_batches: 10
+refresh_every: 400  # 200 400
+first_coupling: "ind"  # "ref" (IPF warm start R_{1|0}) | "ind" (exact independent R_0)
+symmetric_init: false  # If true & first_coupling="ind", also trains iter-1 f on R_0
+lr_decay: true
+lr_final_ratio: 0.05
+
+
+# Evaluation & Checkpointing
+use_wrapper: false     # Pack (f, b) into IterWrapper (enables bidirectional eval/sampling)
+eval_forward: false
 save_interval: 500

@@ -13,6 +13,7 @@ from src.dynamics import (
     SCONEDynamics,
     LightSBMDynamics,
     IPFDynamics,
+    IMFDynamics,
 )
 from src.training import (
     Trainer,
@@ -535,17 +536,30 @@ class Pipeline:
     def _run_imf(self) -> torch.nn.Module:
         f_model = self._build_model("sde", "imf_f_model_init", name="f_model")
         b_model = self._build_model("sde", "imf_b_model_init", name="b_model")
-        self.logger.info(f"IMF Models deployed on: {self.device}")
+
+        self.logger.info(
+            f"IMF Models deployed on: {self.device} | Reference: {self.reference}"
+        )
+
+        self.dynamics = IMFDynamics(
+            reference=self.reference,
+            steps=int(self.cfg.model.get("sim_steps", 200)),
+            t_end=1.0,
+            eps=float(self.cfg.model.get("eps", self.cfg.model.get("t_eps", 1e-4))),
+            schedule=str(self.cfg.model.get("schedule", "uniform")),
+        )
 
         f_opt = optim.AdamW(
             f_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
         b_opt = optim.AdamW(
             b_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
 
         self.trainer = IMFTrainer(
@@ -554,17 +568,21 @@ class Pipeline:
             dataset=self.train_dataset,
             forward_opt=f_opt,
             backward_opt=b_opt,
+            dynamics=self.dynamics,
             device=self.device,
             metric_logger=self.metric_logger,
             seed=self.cfg.seed,
-            sigma=self.normalized_sigma,
             batch_size=self.batch_size,
-            sde_steps=self.cfg.model.get("sim_steps", 200),
             num_cache_batches=self.cfg.model.get("num_cache_batches", 10),
-            grad_clip=self.cfg.grad_clip,
             refresh_every=self.cfg.model.get("refresh_every", 500),
-            use_amp=self.cfg.use_amp,
-            use_ema=self.cfg.use_ema,
+            first_coupling=str(self.cfg.model.get("first_coupling", "ref")),
+            symmetric_init=bool(self.cfg.model.get("symmetric_init", False)),
+            grad_clip=self.cfg.grad_clip,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
+            lr_decay=bool(self.cfg.model.get("lr_decay", True)),
+            lr_final_ratio=float(self.cfg.model.get("lr_final_ratio", 0.05)),
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
             use_compile=self.use_compile,
         )
 
@@ -575,6 +593,8 @@ class Pipeline:
             save_path=self.cfg.models_path,
             eval_callback=self._eval_callback,
             eval_per=self.cfg.eval_per,
+            use_wrapper=bool(self.cfg.model.get("use_wrapper", False)),
+            eval_forward=bool(self.cfg.model.get("eval_forward", False)),
         )
 
         return gen_model, metrics

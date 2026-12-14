@@ -32,11 +32,19 @@ class ReferenceProcess(ABC):
         return val.to(device=x.device, dtype=x.dtype)
 
     @staticmethod
-    def _time(val: ScalarOrTensor, x: torch.Tensor) -> ScalarOrTensor:
+    def _time(
+        val: ScalarOrTensor,
+        x: torch.Tensor,
+        min_val: Optional[float] = None,
+    ) -> ScalarOrTensor:
         """Moves a time scalar or (B,) / (B, 1) tensor onto x's device/dtype and shapes as (B, 1, ..., 1)."""
         if not isinstance(val, torch.Tensor):
-            return float(val)
+            v = float(val)
+            return max(v, min_val) if min_val is not None else v
+
         val = val.to(device=x.device, dtype=x.dtype)
+        if min_val is not None:
+            val = val.clamp_min(min_val)
         if val.ndim == 0:
             return val
         return val.view(x.shape[0], *([1] * (x.ndim - 1)))

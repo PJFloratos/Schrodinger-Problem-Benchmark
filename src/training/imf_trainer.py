@@ -1,39 +1,31 @@
-from src.training.base_trainer import BaseTrainer
-from src.core.dynamics import ConditionalVectorField
-from src.core.solver import EulerSampler
+from src.dynamics.imf_dynamics import IMFDynamics
 from src.models.components import EMAHelper, IterWrapper
-from src.utils.seed import derive_seed
+from src.training.base_trainer import BaseTrainer
 from src.utils import save_model, text_logger
+from src.utils.seed import derive_seed
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
 
-import copy
 import math
 import time
-from contextlib import contextmanager
-
 from tqdm import tqdm
 from typing import Any, Callable, Optional, Tuple, Union
 
 
 class IMFTrainer(BaseTrainer):
     """
-    What differs from IPF: the cache stores ENDPOINT PAIRS (x0, x1) only, not whole trajectories.
-    Every gradient step draws a fresh t ~ U[eps, 1-eps] and fresh noise, and regresses onto
-    the Brownian-bridge targets
-        x_t   = (1 - t) x0 + t x1 + sigma sqrt(t (1 - t)) z
-        f-tgt = (x1 - x_t) / (1 - t)          (= x1 - x0 - sigma sqrt(t / (1 - t)) z)
-        b-tgt = (x0 - x_t) / t                (= -(x1 - x0) - sigma sqrt((1 - t) / t) z)
+    Iterative Markovian Fitting (IMF / DSBM) trainer supporting general affine
+    linear reference processes via `IMFDynamics`.
 
-    One IMF iteration n:
-        phase B: train b on couplings   (x0 = data, x1 = forward-chain sample)  [n = 0: first coupling]
-        phase F: train f on couplings   (x1 = prior, x0 = backward-chain sample)
-    first_coupling (used at n = 0 only):
-        "ind": (data, N(0, I)) independent. Used for BOTH b and f at n = 0.
-        "ref": (data, data + sigma * eps), the Brownian reference. Used for b only (like IPF's
-               first step); f is then trained on b's simulation.
+    Cache stores endpoint pairs (x0, x1) only:
+      - Phase 'b' (backward network u_phi): x0 ~ data, x1 ~ forward SDE from x0
+      - Phase 'f' (forward network u_theta): x1 ~ prior R_0, x0 ~ backward SDE from x1
+
+    Initialization (`first_coupling` at iteration 1, phase 'b'):
+      - 'ind': exact independent coupling (x0, x1) ~ rho_0 x R_0 in Pi(rho_0, rho_1).
+      - 'ref': IPF-style warm start (x0, x1) ~ rho_0 x R_{1|0}(. | x0), where the
+               x1-marginal approximates rho_1 = R_0 (exact when R_1 == R_0).
     """
 
     logger = text_logger(__name__)
@@ -45,20 +37,19 @@ class IMFTrainer(BaseTrainer):
         dataset: torch.utils.data.Dataset,
         forward_opt: torch.optim.Optimizer,
         backward_opt: torch.optim.Optimizer,
+        dynamics: IMFDynamics,
         device: torch.device,
         metric_logger: Any,
         seed: int,
         batch_size: int = 256,
-        sde_steps: int = 20,
-        num_cache_batches: int = 10,  # cache holds num_cache_batches * batch_size PAIRS
-        refresh_every: int = 500,  # regenerate the pairs every N gradient steps
-        sigma: float = 1.0,  # Brownian reference volatility (IPF is hard-wired to 1)
-        eps: float = 1e-4,  # t ~ U[eps, 1 - eps]; targets blow up like 1/t at the ends
-        first_coupling: str = "ref",  # in ["ind", "ref"]
+        num_cache_batches: int = 10,
+        refresh_every: int = 500,
+        first_coupling: str = "ref",
+        symmetric_init: bool = False,
         grad_clip: float = 2.0,
         ema_mu: float = 0.999,
-        lr_decay: bool = True,  # cosine decay inside each training phase
-        lr_final_ratio: float = 0.05,  # final lr = ratio * base lr
+        lr_decay: bool = True,
+        lr_final_ratio: float = 0.05,
         use_amp: bool = True,
         use_ema: bool = True,
         use_compile: bool = True,
@@ -74,43 +65,48 @@ class IMFTrainer(BaseTrainer):
             seed=seed,
             device=device,
             metric_logger=metric_logger,
-            sigma=sigma,
+            dynamics=dynamics,
             use_amp=use_amp,
+            use_scheduler=False,  # LR decay is managed per-phase inside _train_phase
         )
 
         self.model_type = "imf"
+        self.dynamics: IMFDynamics = dynamics
+        self.reference = dynamics.reference
+
         self.f_opt = forward_opt
         self.b_opt = backward_opt
-        self.sde_steps = sde_steps
-        self.h = 1.0 / sde_steps
+        self.sde_steps = dynamics.steps
+        self.h = 1.0 / self.sde_steps
+        self.eps = dynamics.eps
         self.num_cache_batches = num_cache_batches
         self.refresh_every = refresh_every
-        self.eps = eps
         self.first_coupling = first_coupling
+        self.symmetric_init = bool(symmetric_init)
         self.grad_clip = grad_clip
         self.lr_decay = lr_decay
         self.lr_final_ratio = lr_final_ratio
         self.use_ema = use_ema
 
-        # DataLoader shuffling (must be a CPU generator).
+        # Compatibility attributes for IterWrapper / Evaluator
+        self.sigma = float(self.reference.sigma(0.0))
+        self.gamma = float(getattr(self.reference, "gamma", 1.0))
+
+        # Dedicated RNG streams
         self.shuffle_gen = torch.Generator()
         self.shuffle_gen.manual_seed(derive_seed(self.seed, "imf_shuffle"))
 
-        # Coupling-construction noise: one continuous stream, touched by nothing else.
         self.noise_gen = torch.Generator(device=self.device)
         self.noise_gen.manual_seed(derive_seed(self.seed, "imf_pair_noise"))
 
-        # Minibatch indices into the pair cache.
         self.perm_gen = torch.Generator(device=self.device)
         self.perm_gen.manual_seed(derive_seed(self.seed, "imf_pair_perm"))
 
-        # Fresh (t, z) at every gradient step.
         self.bridge_gen = torch.Generator(device=self.device)
         self.bridge_gen.manual_seed(derive_seed(self.seed, "imf_bridge_noise"))
 
         self._init_cache_dataloader("imf_shuffle")
 
-        # The AMP scalers for the two models
         self.f_scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
         self.b_scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
 
@@ -138,21 +134,25 @@ class IMFTrainer(BaseTrainer):
         self, phase: str, imf_iter: int
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Endpoint couplings (X0, X1) used to train the network of `phase` ("b" or "f").
-          phase "b": x0 = data,  x1 = forward chain (EMA of f) simulated from x0
-          phase "f": x1 = prior, x0 = backward chain (EMA of b) simulated from x1
+        Generates endpoint couplings (X0, X1) for training `phase` ('b' or 'f'):
+          - Iteration 1 initial coupling:
+              * 'ref': (x0, x1) ~ rho_0 * R_{1|0}(. | x0)
+              * 'ind': (x0, x1) ~ rho_0 * R_0
+          - Subsequent iterations:
+              * phase 'b': x0 ~ data,      x1 ~ forward SDE from x0
+              * phase 'f': x1 ~ prior R_0, x0 ~ backward SDE from x1
         """
-        use_first = imf_iter == 1 and (phase == "b" or self.first_coupling == "ind")
+        use_first = imf_iter == 1 and (
+            phase == "b" or (self.first_coupling == "ind" and self.symmetric_init)
+        )
 
         if not use_first:
-            # Grab the uncompiled base, the EMA, and our persistent compiled sampler
             src_base, src_ema, sampler = (
                 (self.f_model_base, self.f_ema, self.f_sampler)
                 if phase == "b"
                 else (self.b_model_base, self.b_ema, self.b_sampler)
             )
 
-            # Simulate with the EMA weights if enabled, else the live weights
             if src_ema is not None:
                 src_ema.copy_to(sampler)
             else:
@@ -161,12 +161,6 @@ class IMFTrainer(BaseTrainer):
                 )
             sampler.eval()
 
-        # Initialize the generalized sampler engine for cache building
-        sampler_engine = EulerSampler(
-            model_type="imf", steps=self.sde_steps, use_amp=self.use_amp
-        )
-
-        # Pre-allocate contiguous memory blocks on the GPU
         total_samples = self.num_cache_batches * self.batch_size
         X0_cache = torch.empty(
             (total_samples, *self.data_shape),
@@ -180,7 +174,6 @@ class IMFTrainer(BaseTrainer):
         )
 
         idx = 0
-
         for _ in tqdm(
             range(self.num_cache_batches),
             ascii=True,
@@ -190,48 +183,82 @@ class IMFTrainer(BaseTrainer):
             if use_first:
                 x0 = self._next_data()
                 if self.first_coupling == "ref":
-                    x1 = x0 + self.sigma * self._randn_like(x0, self.noise_gen)
+                    x1 = self.reference.sample_conditional(
+                        x_s=x0,
+                        s=0.0,
+                        t=1.0,
+                        gen=self.noise_gen,
+                        memory_format=self.memory_format,
+                    )
                 else:
-                    x1 = self._randn_like(x0, self.noise_gen) * self.sigma
+                    x1 = self.dynamics.sample_prior(
+                        batch_size=x0.shape[0],
+                        shape=self.data_shape,
+                        device=self.device,
+                        gen=self.noise_gen,
+                        memory_format=self.memory_format,
+                    )
             elif phase == "b":
                 x0 = self._next_data()
-                x1 = sampler_engine.generate(
+                x1 = self.dynamics.generate(
                     model=sampler,
                     x_init=x0,
                     batch_size=self.batch_size,
+                    is_forward=True,
                     step_seed=self.noise_gen,
                     drop_last_noise=False,
                     verbose=False,
+                    use_amp=self.use_amp,
                 )
+                self.total_nfes += x0.shape[0] * self.sde_steps
             else:
-                x1 = (
-                    torch.randn(
-                        self.batch_size,
-                        *self.data_shape,
-                        device=self.device,
-                        generator=self.noise_gen,
-                    ).contiguous(memory_format=self.memory_format)
-                    * self.sigma
+                x1 = self.dynamics.sample_prior(
+                    batch_size=self.batch_size,
+                    shape=self.data_shape,
+                    device=self.device,
+                    gen=self.noise_gen,
+                    memory_format=self.memory_format,
                 )
-                x0 = sampler_engine.generate(
+                x0 = self.dynamics.generate(
                     model=sampler,
                     x_init=x1,
                     batch_size=self.batch_size,
+                    is_forward=False,
                     step_seed=self.noise_gen,
                     drop_last_noise=False,
                     verbose=False,
+                    use_amp=self.use_amp,
                 )
+                self.total_nfes += x1.shape[0] * self.sde_steps
 
-            # Write directly into the pre-allocated tensors
             b_size = x0.shape[0]
             X0_cache[idx : idx + b_size] = x0
             X1_cache[idx : idx + b_size] = x1
             idx += b_size
 
-        # Save to the BaseTrainer state for the probe
         self._probe_tensors = (X0_cache[:idx], X1_cache[:idx])
-
         return self._cache_iterator(X0_cache, X1_cache)
+
+    @torch.no_grad()
+    def _imf_probe_loss(self, model: nn.Module, phase: str) -> float:
+        """Evaluates reference-general bridge-matching loss on cached probe pairs."""
+        if self._probe_tensors is None:
+            return 0.0
+        x0, x1 = self._probe_tensors
+        n = min(self.batch_size, x0.shape[0])
+        self.probe_gen.manual_seed(derive_seed(self.seed, "imf_probe"))
+        with torch.autocast(
+            device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
+        ):
+            loss = self.dynamics.compute_loss(
+                model=model,
+                x0=x0[:n],
+                x1=x1[:n],
+                gen=self.probe_gen,
+                direction=phase,
+                memory_format=self.memory_format,
+            )
+        return float(loss.detach().float().item())
 
     # ------------------------------------------------------------------
     # TRAINING LOOP
@@ -240,7 +267,7 @@ class IMFTrainer(BaseTrainer):
         self,
         model: nn.Module,
         opt: torch.optim.Optimizer,
-        ema_helper: EMAHelper,
+        ema_helper: Optional[EMAHelper],
         make_cache: Callable,
         phase: str,
         num_iter: int,
@@ -261,39 +288,19 @@ class IMFTrainer(BaseTrainer):
         for it in tqdm(range(num_iter), ascii=True, desc=desc):
             if self.lr_decay:
                 r = self.lr_final_ratio
-                scale = r + (1 - r) * 0.5 * (1 + math.cos(math.pi * it / num_iter))
+                scale = r + (1.0 - r) * 0.5 * (1.0 + math.cos(math.pi * it / num_iter))
                 for g, lr0 in zip(opt.param_groups, base_lrs):
                     g["lr"] = lr0 * scale
 
             if it > 0 and self.refresh_every and it % self.refresh_every == 0:
-                pre_loss = self._probe_loss(model, "imf", phase)
+                pre_loss = self._imf_probe_loss(model, phase)
                 cache_iter = make_cache()
-                post_loss = self._probe_loss(model, "imf", phase)
+                post_loss = self._imf_probe_loss(model, phase)
                 self.track_cache_staleness(
                     pre_loss, post_loss, self.total_gradient_steps
                 )
 
             x0, x1 = next(cache_iter)
-            t = (
-                torch.rand(
-                    self.batch_size, 1, device=self.device, generator=self.bridge_gen
-                )
-                * (1.0 - 2.0 * self.eps)
-                + self.eps
-            )
-
-            x_t, target, t_net = ConditionalVectorField.get_interpolant_and_target(
-                model_type="imf",
-                z_batch=x1,
-                t=t,
-                gen=self.bridge_gen,
-                x0_batch=x0,
-                sigma=self.sigma,
-                direction=phase,
-                memory_format=self.memory_format,
-            )
-
-            opt.zero_grad(set_to_none=True)
 
             if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
                 torch.compiler.cudagraph_mark_step_begin()
@@ -301,10 +308,13 @@ class IMFTrainer(BaseTrainer):
             with torch.autocast(
                 device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
             ):
-                pred = model(x_t, t_net)
-                # pred = model(x_t, t)
-                loss = ConditionalVectorField.compute_loss(
-                    "imf", pred, target, t_net, sigma=self.sigma
+                loss = self.dynamics.compute_loss(
+                    model=model,
+                    x0=x0,
+                    x1=x1,
+                    gen=self.bridge_gen,
+                    direction=phase,
+                    memory_format=self.memory_format,
                 )
 
             self._optimize_step(
@@ -318,11 +328,9 @@ class IMFTrainer(BaseTrainer):
                 epoch=imf_iter,
             )
 
-            # We cast to .float() in case AMP is using float16, to prevent overflow
-            # when accumulating thousands of steps.
             total_loss += loss.detach().float()
 
-        for g, lr0 in zip(opt.param_groups, base_lrs):  # restore for the next phase
+        for g, lr0 in zip(opt.param_groups, base_lrs):
             g["lr"] = lr0
 
         return (total_loss / num_iter).item()
@@ -338,7 +346,6 @@ class IMFTrainer(BaseTrainer):
         use_wrapper: bool = False,
         eval_forward: bool = False,
     ):
-        # Models to evaluate/save: the EMA copies if enabled, else the live base models
         f_eval = self.f_ema.model if self.use_ema else self.f_model_base
         b_eval = self.b_ema.model if self.use_ema else self.b_model_base
 
@@ -362,10 +369,8 @@ class IMFTrainer(BaseTrainer):
             b_metrics = {
                 "loss": b_loss,
                 "phase_time_sec": time.time() - phase_start,
-                # every pair-cache build (incl. refreshes) is counted in _simulate
                 "train_nfes": self.total_nfes - nfes_before,
             }
-            # Run evaluation condition
             _run_eval = (
                 eval_callback is not None
                 and eval_per is not None
@@ -377,8 +382,10 @@ class IMFTrainer(BaseTrainer):
                         f_model=f_eval,
                         b_model=b_eval,
                         sigma=self.sigma,
+                        gamma=self.gamma,
                         direction="b",
                         model_type=self.model_type,
+                        reference=self.reference.name,
                     )
                 else:
                     _model_b = b_eval
@@ -393,8 +400,6 @@ class IMFTrainer(BaseTrainer):
                 _log = self.logger.debug
 
             self.log_phase_end("backward", n, b_metrics)
-
-            # Dynamically format the log string based on whether evaluation ran
             qual_str = self._format_eval_str(b_metrics, _run_eval, prefix="B-")
             _log(f"Iteration {n} (Backward) | B-Loss: {b_loss:.4f} | {qual_str}")
 
@@ -422,8 +427,10 @@ class IMFTrainer(BaseTrainer):
                         f_model=f_eval,
                         b_model=b_eval,
                         sigma=self.sigma,
+                        gamma=self.gamma,
                         direction="f",
                         model_type=self.model_type,
+                        reference=self.reference.name,
                     )
                 else:
                     _model_f = f_eval
@@ -438,16 +445,12 @@ class IMFTrainer(BaseTrainer):
                 _log = self.logger.debug
 
             self.log_phase_end("forward", n, f_metrics)
-
-            # Dynamically format the log string based on whether evaluation ran
             qual_str = self._format_eval_str(f_metrics, _run_eval, prefix="F-")
             _log(f"Iteration {n} (Forward) | F-Loss: {f_loss:.4f} | {qual_str}")
 
-            # --- Outer-Loop Diagnostics (same hooks as IPF) ---
             self.track_parameter_drift(self.b_model, ipf_iter=n)
             self.track_path_consistency(self.f_model, self.b_model, ipf_iter=n)
 
-            # --- Intermediate Checkpoint Saving (EMA weights) ---
             _save_model = (
                 save_per is not None and save_path is not None and (n % save_per == 0)
             )
@@ -459,12 +462,10 @@ class IMFTrainer(BaseTrainer):
 
         self.logger.debug(("-" * 100))
 
-        # Hand back the smoothed weights in the base models
         if self.use_ema:
             self.f_ema.copy_to(self.f_model_base)
             self.b_ema.copy_to(self.b_model_base)
 
-        # Log hardware footprint of the base models
         self.log_compute_cost([self.f_model_base, self.b_model_base])
 
         if save_path:
@@ -482,8 +483,10 @@ class IMFTrainer(BaseTrainer):
                 f_model=self.f_model_base,
                 b_model=self.b_model_base,
                 sigma=self.sigma,
+                gamma=self.gamma,
                 direction="b",
                 model_type=self.model_type,
+                reference=self.reference.name,
             )
         else:
             _model = self.b_model_base
