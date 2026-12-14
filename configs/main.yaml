@@ -1,5 +1,5 @@
 defaults:
-  - dataset: mnist_pca
+  - dataset: toy2d
   - model: ipf
   - _self_
 
@@ -24,8 +24,8 @@ gamma: 1.0
 # --- Training ---
 epochs: 50
 batch_size: 512
-learning_rate: 5e-4
-weight_decay: 1e-4
+learning_rate: 1e-3
+weight_decay: 1e-5
 grad_clip: 2.0
 use_scheduler: false
 warmup_steps: 50
@@ -33,7 +33,7 @@ min_lr_ratio: 0.01
 
 
 # --- Evaluation ---
-eval_per: 2
+eval_per: 1
 plot_epoch: True
 save_interval: 500
 eval_sim_steps: 80
@@ -41,9 +41,9 @@ eval_gen_samples: 2000
 
 
 # --- Model Architectures ---
-hidden_dim: 512
-time_dim: 128
-num_blocks: 6
+hidden_dim: 128
+time_dim: 64
+num_blocks: 4
 dropout: 0
 use_fourier: false
 fourier_scale: 0.1
