@@ -178,6 +178,7 @@ class IMFTrainer(BaseTrainer):
             range(self.num_cache_batches),
             ascii=True,
             leave=False,
+            position=0,
             desc=f"Building {phase.upper()} couplings",
         ):
             if use_first:
