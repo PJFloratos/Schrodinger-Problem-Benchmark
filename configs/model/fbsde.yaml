@@ -4,18 +4,20 @@ type: fbsde
 
 # Discretization & FB-SDE dynamics
 sim_steps: 100  # 100
-t0: 5.0e-4 # 1.0e-4
+t0: 1.0e-3 # 1.0e-4
 schedule: quadratic    # "quadratic" | "uniform"
 include_endpoint: false
 exact_divergence: false
 
 
 # Inner/outer training loop
-num_iter: 1000    # 500
+num_iter: 3000    # 500
 num_cache_batches: 10
-refresh_every: 450
+refresh_every: 1000
 lr_decay: true
 lr_final_ratio: 0.1
+use_dsm_warmup: true
+stage1_b_iters: 5000
 
 
 # Overrides & evaluation

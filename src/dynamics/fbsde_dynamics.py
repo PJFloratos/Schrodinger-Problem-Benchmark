@@ -92,16 +92,6 @@ class FBSDEDynamics(BaseDynamics):
         grid = torch.linspace(self.t0, self.t_end, n_pts, device=device)
         return torch.flip(grid, dims=[0]) if reverse else grid
 
-    # @staticmethod
-    # def bin_widths(grid: torch.Tensor) -> torch.Tensor:
-    #     """
-    #     Per-point quadrature weights hs[k] matching the existing FB-SDE convention:
-    #     gaps[k] = |grid[k+1] - grid[k]|, reusing the final gap at the last endpoint.
-    #     """
-    #     gaps = (grid[1:] - grid[:-1]).abs()
-    #
-    #     return torch.cat([gaps, gaps[-1:]])
-
     @staticmethod
     def bin_widths(grid: torch.Tensor) -> torch.Tensor:
         """Trapezoidal quadrature weights summing strictly to |grid[-1] - grid[0]|."""
@@ -383,6 +373,56 @@ class FBSDEDynamics(BaseDynamics):
         )
 
         return loss.detach()
+
+    def compute_dsm_target(
+        self,
+        x_t: torch.Tensor,
+        x0: torch.Tensor,
+        t: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        Computes the exact Stage-1 denoising score-matching target (when Z_f = 0):
+            sigma_t * grad_{x_t} log R_{t|0}(x_t | x_0).
+        """
+        cond_score = self.reference.conditional_score(x_t=x_t, x_s=x0, s=0.0, t=t)
+        sigma_t = self.reference._time(self.reference.sigma(t), x_t)
+        return sigma_t * cond_score
+
+    @staticmethod
+    def compute_dsm_loss(
+        model: nn.Module,
+        x_t: torch.Tensor,
+        t: torch.Tensor,
+        target_z: torch.Tensor,
+        h: ScalarOrTensor,
+        weights: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """
+        Stage-1 denoising score-matching objective (same gradient scale as
+        `compute_sbfbsde_loss` when Z_f = 0, without Hutchinson variance):
+            E[ h * 0.5 * ||Z_{theta_2}(t, X_t) - sigma_t * grad_x log R_{t|0}(X_t | X_0)||^2 ]
+        """
+        if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+            torch.compiler.cudagraph_mark_step_begin()
+
+        with torch.autocast(device_type=x_t.device.type, enabled=False):
+            x_fp32 = x_t.detach().float()
+            t_fp32 = t.detach().float()
+            target_fp32 = target_z.detach().float()
+
+            z_pred = model(x_fp32, t_fp32)
+            B = x_fp32.shape[0]
+            err_sq = (z_pred - target_fp32).reshape(B, -1).pow(2).sum(dim=1)
+            h_term = (
+                h.to(device=err_sq.device, dtype=err_sq.dtype).reshape(-1)
+                if isinstance(h, torch.Tensor)
+                else float(h)
+            )
+            per = 0.5 * err_sq * h_term
+            if weights is not None:
+                per = per * weights.to(device=per.device, dtype=per.dtype).reshape(-1)
+
+            return per.mean()
 
     # ------------------------------------------------------------------
     # Unified Generation Entrypoint

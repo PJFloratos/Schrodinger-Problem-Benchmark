@@ -884,6 +884,8 @@ class Pipeline:
             use_amp=self.use_amp,
             use_ema=self.use_ema,
             use_compile=False,  # Disable torch.compile due to double-autograd
+            use_dsm_warmup=bool(self.cfg.model.get("use_dsm_warmup", True)),
+            stage1_b_iters=self.cfg.model.get("stage1_b_iters", None),
         )
 
         gen_model, metrics = self.trainer.fit(

@@ -43,6 +43,8 @@ class FBSDETrainer(IPFTrainer):
         use_amp: bool = True,
         use_ema: bool = True,
         use_compile: bool = False,  # Default False for double-autograd safety
+        use_dsm_warmup: bool = True,
+        stage1_b_iters: Optional[int] = None,
     ):
         # Skip IPFTrainer.__init__ and call BaseTrainer.__init__ directly
         super(IPFTrainer, self).__init__(
@@ -69,6 +71,10 @@ class FBSDETrainer(IPFTrainer):
         self.lr_decay = lr_decay
         self.lr_final_ratio = lr_final_ratio
         self.use_ema = use_ema
+        self.use_dsm_warmup = bool(use_dsm_warmup)
+        self.stage1_b_iters = (
+            int(stage1_b_iters) if stage1_b_iters is not None else None
+        )
 
         # Cache-simulation noise stream
         self.noise_gen = torch.Generator(device=self.device)
@@ -151,7 +157,10 @@ class FBSDETrainer(IPFTrainer):
         )
         H_cache = torch.empty((total_samples, 1), device=self.device)
 
-        if use_reference:
+        # if use_reference:
+        #     Z_impt_cache.zero_()
+        write_dsm = use_reference and self.use_dsm_warmup
+        if use_reference and not write_dsm:
             Z_impt_cache.zero_()
 
         idx = 0
@@ -191,7 +200,20 @@ class FBSDETrainer(IPFTrainer):
                 T_cache[idx : idx + b_size] = t_tensor
                 H_cache[idx : idx + b_size] = hs[k]
 
+                # if use_reference:
+                #     z_impt = None
+                # else:
+                #     z_impt = _get_control(x, t_tensor)
+                #     Z_impt_cache[idx : idx + b_size] = z_impt
                 if use_reference:
+                    if write_dsm:
+                        Z_impt_cache[idx : idx + b_size] = (
+                            self.dynamics.compute_dsm_target(
+                                x_t=x,
+                                x0=x0,
+                                t=t_tensor,
+                            )
+                        )
                     z_impt = None
                 else:
                     z_impt = _get_control(x, t_tensor)
@@ -237,6 +259,36 @@ class FBSDETrainer(IPFTrainer):
             H_cache[:idx],
         )
 
+    @torch.no_grad()
+    def _probe_dsm_loss(self, model: nn.Module) -> float:
+        """Staleness probe for Stage-1 DSM warmup (avoids calling divergence probe on DSM targets)."""
+        if self._probe_tensors is None:
+            return 0.0
+
+        was_training = model.training
+        model.eval()
+        try:
+            gen = self.probe_gen
+            gen.manual_seed(derive_seed(self.seed, "probe_noise"))
+            x_cache, t_cache, target_z_cache, h_cache = self._probe_tensors
+            idx = torch.randint(
+                0,
+                x_cache.shape[0],
+                (self.batch_size,),
+                device=self.device,
+                generator=gen,
+            )
+            loss = self.dynamics.compute_dsm_loss(
+                model=model,
+                x_t=x_cache[idx],
+                t=t_cache[idx],
+                target_z=target_z_cache[idx],
+                h=h_cache[idx],
+            )
+            return float(loss.item())
+        finally:
+            model.train(was_training)
+
     # ------------------------------------------------------------------
     # Inner Training Loop
     # ------------------------------------------------------------------
@@ -254,39 +306,116 @@ class FBSDETrainer(IPFTrainer):
         scaler = self.b_scaler if direction == "b" else self.f_scaler
         base_lrs = [g["lr"] for g in opt.param_groups]
 
+        # cache_iter = make_cache()
+        # phase = "forward" if direction == "f" else "backward"
+        # desc = f"Training {phase.capitalize()} Model"
+        #
+        # total_loss = torch.tensor(0.0, device=self.device)
+        #
+        # for it in tqdm(range(num_iter), ascii=True, desc=desc):
+        #     if self.lr_decay:
+        #         r = self.lr_final_ratio
+        #         scale = r + (1.0 - r) * 0.5 * (
+        #             1.0 + math.cos(math.pi * it / max(num_iter, 1))
+        #         )
+        #         for g, lr0 in zip(opt.param_groups, base_lrs):
+        #             g["lr"] = lr0 * scale
+        #
+        #     if it > 0 and self.refresh_every and it % self.refresh_every == 0:
+        #         pre_loss = self._probe_loss(target_model, self.model_type, phase)
+        #         cache_iter = make_cache()
+        #         post_loss = self._probe_loss(target_model, self.model_type, phase)
+        #         self.track_cache_staleness(
+        #             pre_loss, post_loss, self.total_gradient_steps
+        #         )
+        #
+        #     x_batch, t_batch, z_impt_batch, h_batch = next(cache_iter)
+        #
+        #     loss = self.dynamics.compute_loss(
+        #         model=target_model,
+        #         x_t=x_batch,
+        #         t=t_batch,
+        #         z_impt=z_impt_batch,
+        #         h=h_batch,
+        #         gen=self.noise_gen,
+        #     )
+        #
+        #     self._optimize_step(
+        #         target_model,
+        #         opt,
+        #         scaler,
+        #         loss,
+        #         ema_helper,
+        #         log=True,
+        #         phase=phase,
+        #         epoch=ipf_iter,
+        #     )
+        #
+        #     total_loss += loss.detach().float()
+        #
+        # for g, lr0 in zip(opt.param_groups, base_lrs):
+        #     g["lr"] = lr0
+        #
+        # return (total_loss / max(num_iter, 1)).item()
+
+        use_dsm = self.use_dsm_warmup and (ipf_iter == 1) and (direction == "b")
+        effective_iter = (
+            self.stage1_b_iters
+            if (use_dsm and self.stage1_b_iters is not None)
+            else num_iter
+        )
+
         cache_iter = make_cache()
         phase = "forward" if direction == "f" else "backward"
-        desc = f"Training {phase.capitalize()} Model"
+        desc = (
+            "Training Backward Model (DSM Warmup)"
+            if use_dsm
+            else f"Training {phase.capitalize()} Model"
+        )
 
         total_loss = torch.tensor(0.0, device=self.device)
 
-        for it in tqdm(range(num_iter), ascii=True, desc=desc):
+        for it in tqdm(range(effective_iter), ascii=True, desc=desc):
             if self.lr_decay:
                 r = self.lr_final_ratio
                 scale = r + (1.0 - r) * 0.5 * (
-                    1.0 + math.cos(math.pi * it / max(num_iter, 1))
+                    1.0 + math.cos(math.pi * it / max(effective_iter, 1))
                 )
                 for g, lr0 in zip(opt.param_groups, base_lrs):
                     g["lr"] = lr0 * scale
 
             if it > 0 and self.refresh_every and it % self.refresh_every == 0:
-                pre_loss = self._probe_loss(target_model, self.model_type, phase)
-                cache_iter = make_cache()
-                post_loss = self._probe_loss(target_model, self.model_type, phase)
+                if use_dsm:
+                    pre_loss = self._probe_dsm_loss(target_model)
+                    cache_iter = make_cache()
+                    post_loss = self._probe_dsm_loss(target_model)
+                else:
+                    pre_loss = self._probe_loss(target_model, self.model_type, phase)
+                    cache_iter = make_cache()
+                    post_loss = self._probe_loss(target_model, self.model_type, phase)
                 self.track_cache_staleness(
                     pre_loss, post_loss, self.total_gradient_steps
                 )
 
             x_batch, t_batch, z_impt_batch, h_batch = next(cache_iter)
 
-            loss = self.dynamics.compute_loss(
-                model=target_model,
-                x_t=x_batch,
-                t=t_batch,
-                z_impt=z_impt_batch,
-                h=h_batch,
-                gen=self.noise_gen,
-            )
+            if use_dsm:
+                loss = self.dynamics.compute_dsm_loss(
+                    model=target_model,
+                    x_t=x_batch,
+                    t=t_batch,
+                    target_z=z_impt_batch,
+                    h=h_batch,
+                )
+            else:
+                loss = self.dynamics.compute_loss(
+                    model=target_model,
+                    x_t=x_batch,
+                    t=t_batch,
+                    z_impt=z_impt_batch,
+                    h=h_batch,
+                    gen=self.noise_gen,
+                )
 
             self._optimize_step(
                 target_model,
@@ -304,4 +433,4 @@ class FBSDETrainer(IPFTrainer):
         for g, lr0 in zip(opt.param_groups, base_lrs):
             g["lr"] = lr0
 
-        return (total_loss / max(num_iter, 1)).item()
+        return (total_loss / max(effective_iter, 1)).item()
