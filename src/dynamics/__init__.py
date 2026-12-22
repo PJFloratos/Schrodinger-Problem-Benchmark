@@ -12,3 +12,4 @@ from src.dynamics.scone_dynamics import SCONEDynamics
 from src.dynamics.lightsbm_dynamics import LightSBMDynamics
 from src.dynamics.ipf_dynamics import IPFDynamics
 from src.dynamics.imf_dynamics import IMFDynamics
+from src.dynamics.fbsde_dynamics import FBSDEDynamics

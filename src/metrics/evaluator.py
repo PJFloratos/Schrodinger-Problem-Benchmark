@@ -34,7 +34,6 @@ class Evaluator:
         n_gen_samples: Optional[int] = None,  # None -> as many as the test set
         ground_truth_v: Optional[Callable] = None,
         seed: int = 0,
-        solver_kwargs: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.device = device
         self.sde_steps = sde_steps
@@ -42,7 +41,6 @@ class Evaluator:
         self.ground_truth_v = ground_truth_v
         self.seed = seed
         self._x_test = None
-        self.solver_kwargs = solver_kwargs if solver_kwargs else {}
 
         self.dl = DataLoader(
             test_ds,
@@ -160,16 +158,20 @@ class Evaluator:
         # 4. Compute Metrics
         if getattr(dynamics, "exact_sample", False):
             nfe = 1
-        else:
-            nfe = int(
-                self.solver_kwargs.get(
-                    "ebm_steps",
-                    self.solver_kwargs.get(
-                        "scone_steps",
-                        getattr(dynamics, "infer_steps", self.sde_steps),
-                    ),
-                )
+        elif getattr(dynamics, "infer_steps", None) is not None:
+            nfe = int(dynamics.infer_steps)
+        elif getattr(dynamics, "name", None) == "fbsde":
+            n_trans = (
+                self.sde_steps
+                if getattr(dynamics, "include_endpoint", False)
+                else max(1, self.sde_steps - 1)
             )
+            nfe = n_trans + (
+                1 if (direction == "f" and getattr(dynamics, "t0", 0.0) > 0.0) else 0
+            )
+        else:
+            nfe = int(self.sde_steps)
+
         results = {
             "eval_samples": n_eval,
             "eval_NFEs": nfe,
@@ -283,7 +285,6 @@ class Evaluator:
             )
 
         gen_start = time.time()
-        kwargs = self.solver_kwargs.copy()
 
         if direction == "b":
             # Backward Chain: Prior R_0 -> Data
@@ -296,7 +297,6 @@ class Evaluator:
                 step_seed=derive_seed(self.seed, "eval_solver_step"),
                 use_amp=use_amp,
                 steps=self.sde_steps,
-                **kwargs,
             )
             x_ref = x_true[self._ref_perm[:n_eval]]
         else:
@@ -311,7 +311,6 @@ class Evaluator:
                 step_seed=self._forward_sim_seed,
                 use_amp=use_amp,
                 steps=self.sde_steps,
-                **kwargs,
             )
             self._prior_gen.manual_seed(self._prior_seed)
             x_ref = dynamics.sample_prior(

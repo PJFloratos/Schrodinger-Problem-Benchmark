@@ -1,12 +1,25 @@
 name: "FBSDE"
-type: "fbsde"
+type: fbsde
 
-sim_steps: 100
-num_iter: 1000
-refresh_every: 400
-num_cache_batches: 8
 
+# Discretization & FB-SDE dynamics
+sim_steps: 100  # 100
+t0: 5.0e-4 # 1.0e-4
+schedule: quadratic    # "quadratic" | "uniform"
+include_endpoint: false
+exact_divergence: false
+
+
+# Inner/outer training loop
+num_iter: 1000    # 500
+num_cache_batches: 10
+refresh_every: 450
+lr_decay: true
+lr_final_ratio: 0.1
+
+
+# Overrides & evaluation
+use_compile: false     # Kept False in _run_fbsde due to double autograd
+use_wrapper: false
+eval_forward: false
 save_interval: 500
-
-r_snr: 0.05
-n_corrector: 0

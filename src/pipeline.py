@@ -14,6 +14,7 @@ from src.dynamics import (
     LightSBMDynamics,
     IPFDynamics,
     IMFDynamics,
+    FBSDEDynamics,
 )
 from src.training import (
     Trainer,
@@ -92,20 +93,6 @@ class Pipeline:
         self.reference = self._build_reference()
         self.dynamics: Optional[BaseDynamics] = None
 
-        # self.logger.info(
-        #     f"Physics Scaled: sigma_raw={self.cfg.sigma} -> "
-        #     f"sigma_norm={self.normalized_sigma:.5f} (scale={self.dataset_scale:.3f}) "
-        #     f"gamma={self.gamma:.3f} (Invariant)"
-        # )
-
-        # Extract solver-specific kwargs directly from the config
-        solver_kwargs = {}
-        if self.cfg.model.type == "fbsde":
-            solver_kwargs = {
-                "r_snr": self.cfg.model.get("r_snr", 0.16),
-                "n_corrector": self.cfg.model.get("n_corrector", 1),
-            }
-
         self.plot_kwargs = {}
 
         # Initialize the evaluator internally
@@ -114,7 +101,6 @@ class Pipeline:
             device=self.device,
             sde_steps=self.cfg.eval_sim_steps,
             seed=self.cfg.eval_seed,
-            solver_kwargs=solver_kwargs,
         )
 
     def _build_reference(self) -> ReferenceProcess:
@@ -851,37 +837,53 @@ class Pipeline:
         f_model = self._build_model("sde", "sbfbsde_f_model_init", name="f_model")
         b_model = self._build_model("sde", "sbfbsde_b_model_init", name="b_model")
 
-        self.logger.info(f"SB-FBSDE Models deployed on: {self.device}")
+        self.logger.info(
+            f"SB-FBSDE Models deployed on: {self.device} | Reference: {self.reference}"
+        )
+
+        self.dynamics = FBSDEDynamics(
+            reference=self.reference,
+            steps=int(self.cfg.model.get("sim_steps", 200)),
+            t_end=1.0,
+            t0=float(self.cfg.model.get("t0", 1e-4)),
+            schedule=str(self.cfg.model.get("schedule", "quadratic")),
+            include_endpoint=bool(self.cfg.model.get("include_endpoint", False)),
+            exact_divergence=bool(self.cfg.model.get("exact_divergence", False)),
+        )
 
         f_opt = optim.AdamW(
             f_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
         b_opt = optim.AdamW(
             b_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
 
         self.trainer = FBSDETrainer(
             forward_model=f_model,
             backward_model=b_model,
+            dynamics=self.dynamics,
             dataset=self.train_dataset,
             forward_opt=f_opt,
             backward_opt=b_opt,
             device=self.device,
             metric_logger=self.metric_logger,
             seed=self.cfg.seed,
-            sigma=self.normalized_sigma,
             batch_size=self.batch_size,
-            sde_steps=self.cfg.model.get("sim_steps", 200),
             num_cache_batches=self.cfg.model.get("num_cache_batches", 10),
-            grad_clip=self.cfg.grad_clip,
             refresh_every=self.cfg.model.get("refresh_every", 500),
-            use_amp=self.cfg.use_amp,
-            use_ema=self.cfg.use_ema,
-            use_compile=False,  # Disable torch.compile due to double-autograd (Hutchinson)
+            grad_clip=self.cfg.grad_clip,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
+            lr_decay=bool(self.cfg.model.get("lr_decay", True)),
+            lr_final_ratio=float(self.cfg.model.get("lr_final_ratio", 0.05)),
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
+            use_compile=False,  # Disable torch.compile due to double-autograd
         )
 
         gen_model, metrics = self.trainer.fit(
@@ -891,8 +893,8 @@ class Pipeline:
             save_path=self.cfg.models_path,
             eval_callback=self._eval_callback,
             eval_per=self.cfg.eval_per,
-            use_wrapper=True,
-            eval_forward=False,
+            use_wrapper=bool(self.cfg.model.get("use_wrapper", False)),
+            eval_forward=bool(self.cfg.model.get("eval_forward", False)),
         )
 
         return gen_model, metrics
