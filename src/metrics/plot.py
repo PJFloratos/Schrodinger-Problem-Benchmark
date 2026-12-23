@@ -119,6 +119,7 @@ def _build_experiment_signature(cfg: DictConfig) -> str:
         parts.append(f"{sim_steps}ss")
     elif m_type == "sf2m":
         parts.append(f"{cfg.model.get('ot_method', 'minibatch')}")
+        parts.append(f"{cfg.model.get('num_iter', 0)}it")
         parts.append(f"{sim_steps}ss")
     elif m_type in ["ipf", "imf", "fbsde", "iam"]:
         parts.append(f"{cfg.model.get('num_iter', 0)}it")
@@ -156,14 +157,19 @@ def _generate(
             "r_snr": cfg.model.get("r_snr", 0.16),
             "n_corrector": cfg.model.get("n_corrector", 1),
         }
+    elif cfg.model.type == "sf2m" and "use_ode" in cfg.model:
+        solver_kwargs = {"use_ode": bool(cfg.model.use_ode)}
+
+    use_amp = bool(cfg.model.get("use_amp", cfg.use_amp)) and device.type == "cuda"
 
     x_gen = dynamics.generate(
         model=generative_model,
         shape=_sample_shape(cfg),
         n_samples=n_samples,
         device=device,
+        is_forward=False,
         steps=cfg.eval_sim_steps,
-        use_amp=cfg.use_amp and device.type == "cuda",
+        use_amp=use_amp,
         init_seed=derive_seed(cfg.eval_seed, "plot_solver_init"),
         step_seed=derive_seed(cfg.eval_seed, "plot_solver_step"),
         **solver_kwargs,
@@ -188,9 +194,11 @@ def generate_and_plot(
     epoch: Optional[int] = None,
     n_samples: Optional[int] = None,
     x_gen: Optional[torch.Tensor] = None,
+    verbose: bool = True,
 ) -> None:
     """Handles dataset-specific generation and routing to the correct plotter."""
-    logger.debug("Simulating trajectories for plot...")
+    if verbose:
+        logger.debug("Simulating trajectories for plot...")
     generative_model.eval()
 
     # Build the experiment-aware save path
@@ -304,7 +312,8 @@ def generate_and_plot(
             zero_one_range=is_zero_one,
         )
 
-    logger.debug(f"Plot successfully saved to {save_path}.")
+    if verbose:
+        logger.debug(f"Plot successfully saved to {save_path}.")
 
 
 @torch.no_grad()

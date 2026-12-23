@@ -1,27 +1,20 @@
-from src.training.base_trainer import BaseTrainer
-from src.core.dynamics import ConditionalVectorField
-from src.core.solver import EulerSampler
+from src.dynamics.sf2m_dynamics import SF2MDynamics
 from src.models.components import SF2MInferenceWrapper
-from src.utils.seed import derive_seed
+from src.training.base_trainer import BaseTrainer
 from src.utils import save_model, text_logger
+from src.utils.seed import derive_seed
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
 
-from scipy.optimize import linear_sum_assignment
-
-import copy
-import math
 import time
-from contextlib import contextmanager
 from tqdm import tqdm
-from typing import Any, Callable, Optional, Tuple, Union, Iterator
+from typing import Any, Callable, Iterator, Optional, Tuple, Union, Dict
 
 
 class SF2MTrainer(BaseTrainer):
     """
-    Simulation-Free Score and Flow Matching (SF2M) trainer.
+    Simulation-Free Score and Flow Matching ([SF]^2M) trainer backed by `SF2MDynamics`.
     """
 
     logger = text_logger(__name__)
@@ -33,153 +26,128 @@ class SF2MTrainer(BaseTrainer):
         dataset: torch.utils.data.Dataset,
         u_opt: torch.optim.Optimizer,
         s_opt: torch.optim.Optimizer,
+        dynamics: SF2MDynamics,
         device: torch.device,
         metric_logger: Any,
         seed: int,
-        sigma: float = 1.0,
         batch_size: int = 256,
-        sde_steps: int = 20,
-        num_cache_batches: int = None,
-        ot_method: str = "minibatch",  # 'minibatch' | 'sinkhorn' | 'greedy'
-        eps: float = 1e-4,
+        num_cache_batches: Optional[int] = None,
+        refresh_every: Optional[int] = None,
         grad_clip: float = 2.0,
         ema_mu: float = 0.999,
-        lr_decay: bool = True,
-        lr_final_ratio: float = 0.05,
+        use_scheduler: bool = True,
+        warmup_steps: int = 500,
+        min_lr_ratio: float = 0.01,
         use_amp: bool = True,
         use_ema: bool = True,
-        sinkhorn_iters: int = 200,
+        use_compile: bool = True,
     ):
-        assert ot_method in ("minibatch", "sinkhorn", "greedy"), ot_method
-
         super().__init__(
             dataset=dataset,
             batch_size=batch_size,
             seed=seed,
             device=device,
             metric_logger=metric_logger,
-            sigma=sigma,
+            dynamics=dynamics,
             use_amp=use_amp,
+            use_scheduler=use_scheduler,
+            warmup_steps=warmup_steps,
+            min_lr_ratio=min_lr_ratio,
         )
 
         self.u_opt = u_opt
         self.s_opt = s_opt
-        self.sde_steps = sde_steps
-        self.h = 1.0 / sde_steps
-        self.ot_method = ot_method
-        self.eps = eps
+        self.eps = dynamics.eps  # Read by BaseTrainer._probe_loss
         self.grad_clip = grad_clip
-        self.lr_decay = lr_decay
-        self.lr_final_ratio = lr_final_ratio
         self.use_ema = use_ema
-        self.sinkhorn_iters = sinkhorn_iters
+        self.use_compile = bool(use_compile)
 
         if num_cache_batches is None:
             num_cache_batches = max(1, len(dataset) // batch_size)
         self.num_cache_batches = num_cache_batches
+        self.refresh_every = refresh_every
 
-        # DataLoader shuffling
-        self.shuffle_gen = torch.Generator()
-        self.shuffle_gen.manual_seed(derive_seed(self.seed, "sf2m_shuffle"))
-
-        # Cache-simulation noise for forward/backward trajectory endpoints
-        self.noise_gen = torch.Generator(device=self.device)
-        self.noise_gen.manual_seed(derive_seed(self.seed, "sf2m_cache_noise"))
-
-        # Minibatch order inside each cache
-        self.perm_gen = torch.Generator(device=self.device)
-        self.perm_gen.manual_seed(derive_seed(self.seed, "sf2m_cache_perm"))
-
-        # Fresh (t, z) at every gradient step for Brownian bridge targets
-        self.bridge_gen = torch.Generator(device=self.device)
-        self.bridge_gen.manual_seed(derive_seed(self.seed, "sf2m_bridge_noise"))
+        # Dedicated RNG streams
+        self.noise_gen = torch.Generator(device=self.device).manual_seed(
+            derive_seed(self.seed, "sf2m_cache_noise")
+        )
+        self.perm_gen = torch.Generator(device=self.device).manual_seed(
+            derive_seed(self.seed, "sf2m_cache_perm")
+        )
+        self.bridge_gen = torch.Generator(device=self.device).manual_seed(
+            derive_seed(self.seed, "sf2m_bridge_noise")
+        )
 
         self._init_cache_dataloader("sf2m_shuffle")
 
-        # Precision & Compilation Settings
         self.u_scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
         self.s_scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
 
-        # Models, EMA, and Compilation
         self.u_model_base, self.u_model, self.ema_u, self.u_sampler = self._setup_model(
             model=u_model,
             ema_mu=ema_mu,
             use_ema=use_ema,
+            use_compile=self.use_compile,
             create_sampler=True,
         )
         self.s_model_base, self.s_model, self.ema_s, self.s_sampler = self._setup_model(
             model=s_model,
             ema_mu=ema_mu,
             use_ema=use_ema,
+            use_compile=self.use_compile,
             create_sampler=True,
         )
 
     # ------------------------------------------------------------------
+    # UTILS
+    # ------------------------------------------------------------------
+    def _run_eval_callback(
+        self,
+        eval_callback: Callable,
+        u_eval: nn.Module,
+        s_eval: nn.Module,
+        epoch_tag: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        u_eval.eval()
+        s_eval.eval()
+        with self._isolated_global_rng(derive_seed(self.seed, "sf2m_eval")):
+            wrapper = SF2MInferenceWrapper(u_eval, s_eval)
+            return eval_callback(wrapper, direction="b", epoch=epoch_tag, verbose=False)
+
+    # ------------------------------------------------------------------
     # COUPLINGS
     # ------------------------------------------------------------------
-    @torch.no_grad()
-    def _couple(
-        self, x0: torch.Tensor, x1: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Re-pair a data batch x0 and a prior batch x1 with a minibatch (entropic) OT plan under the
-        squared Euclidean cost. Returns (x0, x1) with row i of each forming one pair.
-        """
-        B = x0.shape[0]
-        C = torch.cdist(x0.flatten(1), x1.flatten(1)).square()  # (B, B)
-
-        if self.ot_method == "minibatch":
-            # exact OT (Hungarian)
-            _, col = linear_sum_assignment(C.cpu().numpy())
-            col = torch.as_tensor(col, device=x0.device, dtype=torch.long)
-            return x0, x1[col]
-
-        if self.ot_method == "greedy":
-            row, col = ConditionalVectorField.greedy_assignment_gpu(C)
-            return x0[row], x1[col]
-
-        # Entropic OT with eps = 2 sigma^2, in the LOG domain (exp(-C/reg) underflows to 0 for
-        # high-dimensional data and produces NaNs).
-        reg = 2.0 * self.sigma**2
-        log_b = -math.log(B)
-        f = torch.zeros(B, device=C.device, dtype=C.dtype)
-        g = torch.zeros(B, device=C.device, dtype=C.dtype)
-        for _ in range(self.sinkhorn_iters):
-            f = -reg * torch.logsumexp((g[None, :] - C) / reg + log_b, dim=1)
-            g = -reg * torch.logsumexp((f[:, None] - C) / reg + log_b, dim=0)
-        # For every x0 draw its partner from the plan row P[i, :] / sum_j P[i, j]:
-        # every x0 is used exactly once and the x0-marginal is preserved.
-        probs = torch.softmax((g[None, :] - C) / reg, dim=1)
-        col = torch.multinomial(probs, 1, generator=self.perm_gen).squeeze(1)
-        return x0, x1[col]
-
-    def _ot_iterator(self):
-        """Infinite generator for online Optimal Transport (Iteration 1)."""
+    def _ot_iterator(self) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
+        """Infinite generator for online (entropic) OT coupling under the reference transition cost."""
         while True:
             x1 = self._next_data()
-            x0 = self._randn_like(x1, self.noise_gen) * self.sigma
-            yield self._couple(x0, x1)
+            x0 = self.dynamics.sample_prior(
+                batch_size=x1.shape[0],
+                shape=tuple(x1.shape[1:]),
+                device=x1.device,
+                gen=self.noise_gen,
+                memory_format=self.memory_format,
+            )
+            yield self.dynamics.couple_endpoints(x0, x1, gen=self.perm_gen)
 
     # ------------------------------------------------------------------
     # SIMULATION AND CACHE
     # ------------------------------------------------------------------
-    @torch.no_grad()
-    def _build_cache(self) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
-        """
-        Alg. 3, loops >= 2. Half of every cache batch is built from real data
-        (x1 = data, x0_hat = backward-in-time SDE endpoint); the other half from fresh prior samples
-        (x0 = prior, x1_hat = SDE endpoint at the data side).
-        """
-        B = self.batch_size
-        n_total = self.num_cache_batches * B
-        X0 = torch.empty(
-            (n_total, *self.data_shape),
-            device=self.device,
-            memory_format=self.memory_format,
-        )
-        X1 = torch.empty_like(X0)
+    def _refresh_cache_with_probe(
+        self, u_eval: nn.Module, s_eval: nn.Module
+    ) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
+        u_eval.eval()
+        s_eval.eval()
+        probe_model = SF2MInferenceWrapper(u_eval, s_eval)
+        has_prev = self._probe_tensors is not None
+        pre_loss = self._probe_loss(probe_model, "sf2m", "sf2m") if has_prev else None
+        cache_iter = self._build_cache()
+        if has_prev:
+            post_loss = self._probe_loss(probe_model, "sf2m", "sf2m")
+            self.track_cache_staleness(pre_loss, post_loss, self.total_gradient_steps)
+        return cache_iter
 
-        # Load the weights used for simulation (EMA if available)
+    def _sync_samplers(self) -> None:
         u_s = getattr(self.u_sampler, "_orig_mod", self.u_sampler)
         s_s = getattr(self.s_sampler, "_orig_mod", self.s_sampler)
         if self.use_ema:
@@ -191,66 +159,86 @@ class SF2MTrainer(BaseTrainer):
         self.u_sampler.eval()
         self.s_sampler.eval()
 
-        self.sampler_engine = EulerSampler(
-            model_type="sf2m", steps=self.sde_steps, use_amp=self.use_amp
+    @torch.no_grad()
+    def _build_cache(self) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
+        """
+        Outer iterations >= 2: half of every cache batch is built from real data
+        (x1 = data, x0_hat = reverse-time SDE endpoint at t=0); the other half from
+        fresh prior samples x0 ~ R_0 (x1_hat = forward-time SDE endpoint at t=1).
+        """
+        n_total = self.num_cache_batches * self.batch_size
+        X0 = torch.empty(
+            (n_total, *self.data_shape),
+            device=self.device,
+            memory_format=self.memory_format,
         )
-        self.sampler_b = SF2MInferenceWrapper(
-            self.u_sampler, self.s_sampler, self.sigma, direction="b", eps=self.eps
-        )
-        self.sampler_f = SF2MInferenceWrapper(
-            self.u_sampler, self.s_sampler, self.sigma, direction="f", eps=self.eps
-        )
+        X1 = torch.empty_like(X0)
+
+        self._sync_samplers()
+        sampler_model = SF2MInferenceWrapper(self.u_sampler, self.s_sampler)
 
         idx = 0
-        for k in tqdm(
+        for _ in tqdm(
             range(self.num_cache_batches),
             ascii=True,
             leave=False,
+            position=0,
             desc="Building SF2M Cache",
         ):
             x1_real = self._next_data()
-
-            # Dynamically calculate sizes based on actual batch received
             b_size = x1_real.shape[0]
             half = b_size // 2
 
-            # data -> prior
-            x1_b = x1_real[:half]
-            x0_b = self.sampler_engine.generate(
-                model=self.sampler_f,
-                x_init=x1_b,
-                batch_size=x1_b.shape[0],
-                step_seed=self.noise_gen,
-                drop_last_noise=False,
-                verbose=False,
-            )
+            x0_parts, x1_parts = [], []
 
-            # prior -> data
-            x0_f = (
-                self._randn_like(x1_real[: b_size - half], self.noise_gen) * self.sigma
-            )
-            x1_f = self.sampler_engine.generate(
-                model=self.sampler_b,
-                x_init=x0_f,
-                batch_size=x0_f.shape[0],
-                step_seed=self.noise_gen,
-                drop_last_noise=False,
-                verbose=False,
-            )
+            if half > 0:
+                x1_b = x1_real[:half]
+                x0_b = self.dynamics.generate(
+                    model=sampler_model,
+                    x_init=x1_b,
+                    batch_size=x1_b.shape[0],
+                    is_forward=True,
+                    step_seed=self.noise_gen,
+                    drop_last_noise=False,
+                    use_amp=self.use_amp,
+                    verbose=False,
+                )
+                x0_parts.append(x0_b)
+                x1_parts.append(x1_b)
 
-            X0[idx : idx + b_size] = torch.cat([x0_b, x0_f], dim=0)
-            X1[idx : idx + b_size] = torch.cat([x1_b, x1_f], dim=0)
+            n_fwd = b_size - half
+            if n_fwd > 0:
+                x0_f = self.dynamics.sample_prior(
+                    batch_size=n_fwd,
+                    shape=self.data_shape,
+                    device=self.device,
+                    gen=self.noise_gen,
+                    memory_format=self.memory_format,
+                )
+                x1_f = self.dynamics.generate(
+                    model=sampler_model,
+                    x_init=x0_f,
+                    batch_size=x0_f.shape[0],
+                    is_forward=False,
+                    step_seed=self.noise_gen,
+                    drop_last_noise=False,
+                    use_amp=self.use_amp,
+                    verbose=False,
+                )
+                x0_parts.append(x0_f)
+                x1_parts.append(x1_f)
+
+            X0[idx : idx + b_size] = torch.cat(x0_parts, dim=0)
+            X1[idx : idx + b_size] = torch.cat(x1_parts, dim=0)
             idx += b_size
 
+        X0, X1 = X0[:idx], X1[:idx]
         if not (torch.isfinite(X0).all() and torch.isfinite(X1).all()):
             raise RuntimeError(
                 "Non-finite values in the SF2M cache: the simulated SDE diverged."
             )
 
-        # Save to the BaseTrainer state for the probe (sliced to actual size)
-        self._probe_tensors = (X0[:idx], X1[:idx])
-
-        # BaseTrainer's generic parallel-tensor iterator (uses self.perm_gen)
+        self._probe_tensors = (X0, X1)
         return self._cache_iterator(X0, X1)
 
     # ------------------------------------------------------------------
@@ -261,6 +249,11 @@ class SF2MTrainer(BaseTrainer):
         cache_iter: Iterator[Tuple[torch.Tensor, torch.Tensor]],
         inner_iters: int,
         outer_idx: int,
+        u_eval: nn.Module,
+        s_eval: nn.Module,
+        eval_callback: Optional[Callable] = None,
+        eval_inner_per: Optional[int] = None,
+        will_eval_at_end: bool = False,
     ) -> Tuple[float, float, float]:
         self.u_model.train()
         self.s_model.train()
@@ -269,84 +262,124 @@ class SF2MTrainer(BaseTrainer):
 
         u_base_lrs = [g["lr"] for g in self.u_opt.param_groups]
         s_base_lrs = [g["lr"] for g in self.s_opt.param_groups]
+        u_sched = self._build_scheduler(self.u_opt, inner_iters)
+        s_sched = self._build_scheduler(self.s_opt, inner_iters)
 
-        for it in tqdm(range(inner_iters), ascii=True, desc="Training SF2M Inner Loop"):
-            if self.lr_decay:
-                r = self.lr_final_ratio
-                scale = r + (1 - r) * 0.5 * (1 + math.cos(math.pi * it / inner_iters))
-                for g, lr0 in zip(self.u_opt.param_groups, u_base_lrs):
-                    g["lr"] = lr0 * scale
-                for g, lr0 in zip(self.s_opt.param_groups, s_base_lrs):
-                    g["lr"] = lr0 * scale
+        with tqdm(
+            total=inner_iters,
+            ascii=True,
+            dynamic_ncols=True,
+            desc="Training SF2M Inner Loop",
+        ) as pbar:
+            for it in range(inner_iters):
+                if (
+                    outer_idx > 1
+                    and self.refresh_every is not None
+                    and self.refresh_every > 0
+                    and it > 0
+                    and (it % self.refresh_every == 0)
+                ):
+                    pbar.clear()
+                    cache_iter = self._refresh_cache_with_probe(u_eval, s_eval)
+                    if not pbar.disable:
+                        pbar.fp.write("\r")
+                        pbar.fp.flush()
 
-            x_noise, x_data = next(cache_iter)
-            B = x_noise.shape[0]
+                    # Restore train mode (important when use_ema=False, where eval == base)
+                    self.u_model.train()
+                    self.s_model.train()
+                    pbar.refresh()
 
-            t = (
-                torch.rand(B, 1, device=self.device, generator=self.bridge_gen)
-                * (1.0 - 2.0 * self.eps)
-                + self.eps
-            )
-            x_t, targets, t_net = ConditionalVectorField.get_interpolant_and_target(
-                model_type="sf2m",
-                z_batch=x_data,
-                t=t,
-                gen=self.bridge_gen,
-                x0_batch=x_noise,
-                sigma=self.sigma,
-                memory_format=self.memory_format,
-            )
-            v_target, eps_target = targets
+                x_prior, x_data = next(cache_iter)
 
-            self.u_opt.zero_grad(set_to_none=True)
-            self.s_opt.zero_grad(set_to_none=True)
+                loss_v, loss_eps = self.dynamics.compute_loss(
+                    model=self.u_model,
+                    x0=x_prior,
+                    x1=x_data,
+                    s_model=self.s_model,
+                    gen=self.bridge_gen,
+                    memory_format=self.memory_format,
+                    use_amp=self.use_amp,
+                    amp_dtype=self.amp_dtype,
+                )
 
-            if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
-                torch.compiler.cudagraph_mark_step_begin()
+                self._optimize_step(
+                    base_model=self.u_model_base,
+                    opt=self.u_opt,
+                    scaler=self.u_scaler,
+                    loss=loss_v,
+                    ema=self.ema_u,
+                    log=True,
+                    phase="sf2m",
+                    epoch=outer_idx,
+                    scheduler=u_sched,
+                )
 
-            with torch.autocast(
-                device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
-            ):
-                v_pred = self.u_model(x_t, t)
-                eps_pred = self.s_model(x_t, t)
+                self._optimize_step(
+                    base_model=self.s_model_base,
+                    opt=self.s_opt,
+                    scaler=self.s_scaler,
+                    loss=loss_eps,
+                    ema=self.ema_s,
+                    log=False,
+                    scheduler=s_sched,
+                )
 
-            loss_v, loss_eps = ConditionalVectorField.compute_sf2m_loss(
-                v_pred, eps_pred, v_target, eps_target
-            )
-            loss = loss_v + loss_eps
+                tot_u += loss_v.detach()
+                tot_s += loss_eps.detach()
+                pbar.update(1)
 
-            # Optimize Flow/Drift Network
-            self._optimize_step(
-                base_model=self.u_model_base,
-                opt=self.u_opt,
-                scaler=self.u_scaler,
-                loss=loss_v,
-                ema=self.ema_u,
-                log=True,
-                phase="sf2m",
-                epoch=outer_idx,
-            )
+                step = it + 1
+                run_inner_eval = (
+                    eval_callback is not None
+                    and eval_inner_per is not None
+                    and eval_inner_per > 0
+                    and (step % eval_inner_per == 0)
+                    and not (will_eval_at_end and step == inner_iters)
+                )
+                if run_inner_eval:
+                    pbar.clear()
+                    _inner_epoch = step  # None
+                    inner_metrics = self._run_eval_callback(
+                        eval_callback, u_eval, s_eval, _inner_epoch
+                    )
+                    if not pbar.disable:
+                        pbar.fp.write("\r")
+                        pbar.fp.flush()
 
-            # Optimize Score/Noise Network
-            self._optimize_step(
-                base_model=self.s_model_base,
-                opt=self.s_opt,
-                scaler=self.s_scaler,
-                loss=loss_eps,
-                ema=self.ema_s,
-                log=False,
-            )
+                    self.u_model.train()
+                    self.s_model.train()
 
-            tot_u += loss_v.detach()
-            tot_s += loss_eps.detach()
+                    if hasattr(self.metric_logger, "log"):
+                        payload = {
+                            f"sf2m_inner/{k}": (
+                                v.item() if isinstance(v, torch.Tensor) else v
+                            )
+                            for k, v in inner_metrics.items()
+                        }
+                        payload["global_step"] = self.total_gradient_steps
+                        payload["ipf_iteration"] = outer_idx
+                        payload["inner_step"] = step
+                        self.metric_logger.log(payload)
 
-        if self.lr_decay:
+                    avg_u = float((tot_u / step).item())
+                    avg_s = float((tot_s / step).item())
+                    qual_str = self._format_eval_str(inner_metrics, run_eval=True)
+                    self.logger.info(
+                        f"Outer {outer_idx} | Step {step}/{inner_iters} "
+                        f"| Loss: {avg_u + avg_s:.4f} (u={avg_u:.4f}, s={avg_s:.4f}) | {qual_str}"
+                    )
+                    pbar.refresh()
+
+        # Reset peak LRs for the next outer iteration
+        if self.use_scheduler:
             for g, lr0 in zip(self.u_opt.param_groups, u_base_lrs):
                 g["lr"] = lr0
+                g.pop("initial_lr", None)
             for g, lr0 in zip(self.s_opt.param_groups, s_base_lrs):
                 g["lr"] = lr0
+                g.pop("initial_lr", None)
 
-        # single GPU -> CPU sync
         l_u, l_s = (torch.stack([tot_u, tot_s]) / inner_iters).tolist()
         return l_u + l_s, l_u, l_s
 
@@ -358,18 +391,35 @@ class SF2MTrainer(BaseTrainer):
         save_path: Optional[str] = None,
         eval_per: Optional[int] = None,
         eval_callback: Optional[Callable] = None,
+        eval_inner_per: Optional[int] = None,
     ):
         u_eval = self.ema_u.model if self.use_ema else self.u_model_base
         s_eval = self.ema_s.model if self.use_ema else self.s_model_base
+        metrics = {}
 
         for n in range(1, outer_iterations + 1):
             self.logger.debug(f"\n--- SF2M Outer Iteration {n}/{outer_iterations} ---")
-            nfes_before, phase_start = self.total_nfes, time.time()
+            phase_start = time.time()
 
-            cache_iter = self._ot_iterator() if n == 1 else self._build_cache()
+            if n == 1:
+                cache_iter = self._ot_iterator()
+            else:
+                cache_iter = self._refresh_cache_with_probe(u_eval, s_eval)
 
+            _run_eval = (
+                eval_callback is not None
+                and eval_per is not None
+                and (n % eval_per == 0)
+            )
             loss, loss_u, loss_s = self._train_inner_loop(
-                cache_iter, inner_iterations, n
+                cache_iter=cache_iter,
+                inner_iters=inner_iterations,
+                outer_idx=n,
+                u_eval=u_eval,
+                s_eval=s_eval,
+                eval_callback=eval_callback,
+                eval_inner_per=eval_inner_per,
+                will_eval_at_end=_run_eval,
             )
             del cache_iter
 
@@ -380,21 +430,15 @@ class SF2MTrainer(BaseTrainer):
                 "phase_time_sec": time.time() - phase_start,
             }
 
-            # Run evaluation condition
             _run_eval = (
                 eval_callback is not None
                 and eval_per is not None
                 and (n % eval_per == 0)
             )
             if _run_eval:
-                s_eval.eval()
-                u_eval.eval()
-                with self._isolated_global_rng(derive_seed(self.seed, "sf2m_eval")):
-                    wrapper = SF2MInferenceWrapper(
-                        u_eval, s_eval, self.sigma, direction="b", eps=self.eps
-                    )
-                    metrics.update(eval_callback(wrapper, direction="b"))
-
+                metrics.update(
+                    self._run_eval_callback(eval_callback, u_eval, s_eval, epoch_tag=n)
+                )
                 _log = self.logger.info
             else:
                 _log = self.logger.debug
@@ -405,14 +449,11 @@ class SF2MTrainer(BaseTrainer):
             qual_str = self._format_eval_str(metrics, _run_eval)
             _log(f"Outer Loop {n} | Loss: {loss:.4f} | {qual_str}")
 
-            _save_model = (
-                save_per is not None and save_path is not None and (n % save_per == 0)
-            )
-            if _save_model:
+            if save_per is not None and save_path is not None and (n % save_per == 0):
                 save_model(u_eval, f"{save_path}/SF2M_u_checkpoint_{n}.pth")
                 save_model(s_eval, f"{save_path}/SF2M_s_checkpoint_{n}.pth")
 
-        self.logger.debug(("-" * 100))
+        self.logger.debug("-" * 100)
 
         if self.use_ema:
             self.ema_u.copy_to(self.u_model_base)
@@ -430,12 +471,6 @@ class SF2MTrainer(BaseTrainer):
                 f"{save_path}/{self.s_model_base.__class__.__name__}_forward_final.pth",
             )
 
-        final_wrapper = SF2MInferenceWrapper(
-            self.u_model_base,
-            self.s_model_base,
-            self.sigma,
-            direction="b",
-            eps=self.eps,
-        )
+        final_wrapper = SF2MInferenceWrapper(self.u_model_base, self.s_model_base)
 
         return final_wrapper, {"metrics": metrics}

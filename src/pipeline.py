@@ -15,6 +15,7 @@ from src.dynamics import (
     IPFDynamics,
     IMFDynamics,
     FBSDEDynamics,
+    SF2MDynamics,
 )
 from src.training import (
     Trainer,
@@ -224,6 +225,7 @@ class Pipeline:
         model: torch.nn.Module,
         direction: str,
         epoch: Optional[int] = None,
+        verbose: bool = True,
     ) -> Dict[str, float]:
         """Internal callback passed to the trainers for mid-training evaluation."""
 
@@ -236,6 +238,7 @@ class Pipeline:
             epoch=epoch,
             cfg=self.cfg,
             plot_kwargs=self.plot_kwargs,
+            verbose=verbose,
         )
 
         return eval_res
@@ -588,17 +591,31 @@ class Pipeline:
     def _run_sf2m(self) -> torch.nn.Module:
         u_model = self._build_model("sde", "sf2m_u_model_init", name="u_model")
         s_model = self._build_model("sde", "sf2m_s_model_init", name="s_model")
-        self.logger.info(f"SF2M Models deployed on: {self.device}")
+
+        self.logger.info(
+            f"SF2M Models deployed on: {self.device} | Reference: {self.reference}"
+        )
+
+        self.dynamics = SF2MDynamics(
+            reference=self.reference,
+            steps=int(self.cfg.model.get("sim_steps", 100)),
+            t_end=1.0,
+            ot_method=str(self.cfg.model.get("ot_method", "minibatch")),
+            sinkhorn_iters=int(self.cfg.model.get("sinkhorn_iters", 200)),
+            eps=float(self.cfg.model.get("eps", 1e-4)),
+        )
 
         u_opt = optim.AdamW(
             u_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
         s_opt = optim.AdamW(
             s_model.parameters(),
             lr=self.learning_rate,
             weight_decay=self.cfg.weight_decay,
+            fused=self.device.type == "cuda",
         )
 
         self.trainer = SF2MTrainer(
@@ -607,17 +624,21 @@ class Pipeline:
             dataset=self.train_dataset,
             u_opt=u_opt,
             s_opt=s_opt,
+            dynamics=self.dynamics,
             device=self.device,
             metric_logger=self.metric_logger,
             seed=self.cfg.seed,
-            sigma=self.normalized_sigma,
             batch_size=self.batch_size,
-            sde_steps=self.cfg.model.get("sim_steps", 200),
             num_cache_batches=self.cfg.model.get("num_cache_batches", 10),
-            ot_method=self.cfg.model.get("ot_method", "minibatch"),
+            refresh_every=self.cfg.model.get("refresh_every", 500),
             grad_clip=self.cfg.grad_clip,
-            use_amp=self.cfg.use_amp,
-            use_ema=self.cfg.use_ema,
+            ema_mu=float(self.cfg.get("ema_mu", 0.999)),
+            use_scheduler=self.use_scheduler,
+            warmup_steps=self.warmup_steps,
+            min_lr_ratio=self.min_lr_ratio,
+            use_amp=self.use_amp,
+            use_ema=self.use_ema,
+            use_compile=self.use_compile,
         )
 
         gen_model, metrics = self.trainer.fit(
@@ -627,6 +648,7 @@ class Pipeline:
             save_path=self.cfg.models_path,
             eval_callback=self._eval_callback,
             eval_per=self.cfg.eval_per,
+            eval_inner_per=self.cfg.model.get("eval_inner_per", None),
         )
 
         return gen_model, metrics

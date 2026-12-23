@@ -106,6 +106,7 @@ class Evaluator:
         epoch: Optional[int] = None,
         cfg: Optional[Any] = None,
         plot_kwargs: Optional[Dict[str, Any]] = None,
+        verbose: bool = True,
     ) -> Dict[str, float]:
 
         with torch.random.fork_rng(devices=self._rng_devices):
@@ -119,6 +120,7 @@ class Evaluator:
                 epoch=epoch,
                 cfg=cfg,
                 plot_kwargs=plot_kwargs,
+                verbose=verbose,
             )
 
     def _evaluate(
@@ -132,6 +134,7 @@ class Evaluator:
         epoch: Optional[int] = None,
         cfg: Optional[Any] = None,
         plot_kwargs: Optional[Dict[str, Any]] = None,
+        verbose: bool = True,
     ) -> Dict[str, float]:
         model.eval()
         # 1. Fetch & prep data setup
@@ -169,6 +172,8 @@ class Evaluator:
             nfe = n_trans + (
                 1 if (direction == "f" and getattr(dynamics, "t0", 0.0) > 0.0) else 0
             )
+        elif getattr(dynamics, "name", None) == "sf2m":
+            nfe = 2 * int(self.sde_steps)
         else:
             nfe = int(self.sde_steps)
 
@@ -189,7 +194,15 @@ class Evaluator:
 
         if epoch and cfg:
             self._visualize(
-                model, dynamics, results, x_true, x_gen, epoch, cfg, plot_kwargs
+                model,
+                dynamics,
+                results,
+                x_true,
+                x_gen,
+                epoch,
+                cfg,
+                plot_kwargs,
+                verbose,
             )
 
         return results
@@ -293,6 +306,7 @@ class Evaluator:
                 shape=self.data_shape,
                 n_samples=n_eval,
                 device=self.device,
+                is_forward=False,
                 init_seed=derive_seed(self.seed, "eval_solver_init"),
                 step_seed=derive_seed(self.seed, "eval_solver_step"),
                 use_amp=use_amp,
@@ -308,6 +322,7 @@ class Evaluator:
                 model=model,
                 x_init=x_init,
                 batch_size=256,
+                is_forward=True,
                 step_seed=self._forward_sim_seed,
                 use_amp=use_amp,
                 steps=self.sde_steps,
@@ -352,7 +367,7 @@ class Evaluator:
             if (
                 self.ground_truth_v
                 and direction == "b"
-                and model.model_type not in ["ebm", "iam", "scone"]
+                and model.model_type not in ["ebm", "iam", "scone", "sf2m"]
             ):
                 results["drift_MSE"] = get_drift_mse(model, self.ground_truth_v, x_gen)
 
@@ -377,6 +392,7 @@ class Evaluator:
         epoch: int,
         cfg: Any,
         plot_kwargs: Optional[Dict[str, Any]],
+        verbose: bool = True,
     ) -> None:
         """Handles metric plotting and landscape visualization for EBM/ENOT."""
         plot_kwargs = plot_kwargs or {}
@@ -389,6 +405,7 @@ class Evaluator:
                 dataset=self.dl.dataset,
                 epoch=epoch,
                 x_gen=x_gen,
+                verbose=verbose,
             )
 
         if cfg.model.type not in ["ebm", "enot", "scone"] or (

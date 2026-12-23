@@ -1,8 +1,21 @@
 name: "SF2M"
 type: "sf2m"
-ot_method: "minibatch"   # in [sinkhorn, minibatch, greedy]
 
-sim_steps: 100
-num_iter: 5000
-num_cache_batches: 10
+
+# Coupling (under transition cost ||x1 - mu_01(x0)||^2)
+ot_method: "greedy"      # minibatch | sinkhorn | greedy
+sinkhorn_iters: 200         # used only when ot_method == "sinkhorn"
+
+
+# Bridge & Simulation
+sim_steps: 200
+eps: 1e-4               # time clamp margin for [eps, 1 - eps]
+
+
+# Training & Checkpointing
+num_iter: 10000
+num_cache_batches: 10       # set null to default to len(dataset) // batch_size
+refresh_every: 500
+
+eval_inner_per: 100
 save_interval: 500
