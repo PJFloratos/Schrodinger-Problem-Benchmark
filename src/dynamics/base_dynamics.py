@@ -167,7 +167,7 @@ class BaseDynamics(ABC):
             n_samples=n_samples, batch_size=batch_size, **solver_kwargs
         )
         pbar = (
-            tqdm(total=total_steps, ascii=True, desc=desc, leave=False)
+            tqdm(total=total_steps, ascii=True, desc=desc, leave=False, position=0)
             if (verbose and total_steps > 0)
             else None
         )

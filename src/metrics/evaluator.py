@@ -253,7 +253,11 @@ class Evaluator:
         n_batches = 0
         with torch.inference_mode():
             for z_batch in tqdm(
-                self.dl, ascii=True, desc="    Calculating Loss", leave=False
+                self.dl,
+                ascii=True,
+                desc="    Calculating Loss",
+                leave=False,
+                position=0,
             ):
                 z_batch = z_batch.to(
                     self.device, non_blocking=True, memory_format=self.memory_format
